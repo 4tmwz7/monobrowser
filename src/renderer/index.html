@@ -513,6 +513,79 @@
         opacity: 0.6;
       }
 
+      /* Shared space (device co-browsing) indicator: label + Follow toggle + Stop. Rectangular and monochrome; fills the
+         row in the vertical sidebar and collapses to the Stop square in the narrow collapsed sidebar. */
+      #share-bar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: 28px;
+        min-width: 0;
+        padding: 0 3px 0 8px;
+        border: 1px solid var(--tabbar-fg);
+        border-radius: 0;
+        color: var(--tabbar-fg);
+        font-size: 11px;
+        flex: 0 1 auto;
+      }
+
+      #share-bar[hidden] {
+        display: none !important;
+      }
+
+      #share-label {
+        min-width: 0;
+        max-width: 190px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 700;
+      }
+
+      #share-bar button {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 22px;
+        padding: 0 7px;
+        border: 1px solid var(--tabbar-fg);
+        border-radius: 0;
+        background: transparent;
+        color: var(--tabbar-fg);
+        font: inherit;
+        font-size: 10px;
+        letter-spacing: .06em;
+        text-transform: uppercase;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      #share-bar button:hover { background: var(--ctl-hover-bg); }
+      #share-bar button:active { background: var(--ctl-press-bg); }
+      #share-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      #share-bar button[aria-pressed="true"] { background: var(--tabbar-fg); color: var(--tabbar-bg); }
+      #share-bar svg { width: 12px; height: 12px; fill: currentColor; }
+
+      body.vertical #share-bar {
+        flex: 1 1 100%;
+        padding: 3px 3px 3px 8px;
+        height: auto;
+        flex-wrap: wrap;
+      }
+
+      body.vertical #share-label { flex: 1 1 100%; max-width: none; }
+
+      body.vertical.collapsed #share-bar {
+        flex: 0 0 auto;
+        width: 36px;
+        padding: 3px;
+        justify-content: center;
+      }
+
+      body.vertical.collapsed #share-label,
+      body.vertical.collapsed #share-follow,
+      body.vertical.collapsed #share-stop-text { display: none; }
+
       /* Zoom indicator pill (click resets to 100%). */
       #zoom-pill {
         display: inline-flex;
@@ -1402,6 +1475,11 @@
           </svg>
         </button>
         <div id="toolbar-pins"></div>
+        <div id="share-bar" role="group" hidden>
+          <span id="share-label"></span>
+          <button id="share-follow" type="button" aria-pressed="false"></button>
+          <button id="share-stop" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8"/></svg><span id="share-stop-text"></span></button>
+        </div>
         <button id="zoom-pill" type="button" hidden aria-label="Zoom" title="Zoom"></button>
         <button id="menu-button" class="nav-btn" type="button" aria-haspopup="menu" aria-label="Menu" title="Menu">
           <svg viewBox="0 0 16 16" aria-hidden="true">

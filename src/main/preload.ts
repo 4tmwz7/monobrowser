@@ -399,6 +399,24 @@ const browserApi = {
     ipcRenderer.on("extensions:changed", listener);
     return () => ipcRenderer.removeListener("extensions:changed", listener);
   },
+  // Device handoff / co-browsing (handoff-runtime.ts). Settings -> Devices and the shell indicator use these.
+  handoffGetState: (): Promise<unknown> => ipcRenderer.invoke("handoff:get-state"),
+  handoffGetShellState: (): Promise<unknown> => ipcRenderer.invoke("handoff:shell-state"),
+  handoffSetEnabled: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke("handoff:set-enabled", enabled),
+  handoffSetName: (name: string): Promise<unknown> => ipcRenderer.invoke("handoff:set-name", name),
+  handoffStartPairing: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke("handoff:start-pairing"),
+  handoffCancelPairing: (): Promise<unknown> => ipcRenderer.invoke("handoff:cancel-pairing"),
+  handoffPairByCode: (code: string): Promise<{ ok: boolean; name?: string; error?: string }> => ipcRenderer.invoke("handoff:pair-by-code", code),
+  handoffPairByUri: (text: string): Promise<{ ok: boolean; name?: string; error?: string }> => ipcRenderer.invoke("handoff:pair-by-uri", text),
+  handoffRename: (id: string, name: string): Promise<unknown> => ipcRenderer.invoke("handoff:rename", id, name),
+  handoffForget: (id: string): Promise<unknown> => ipcRenderer.invoke("handoff:forget", id),
+  handoffCobrowseStop: (): Promise<unknown> => ipcRenderer.invoke("handoff:cobrowse-stop"),
+  handoffCobrowseFollow: (on: boolean): Promise<unknown> => ipcRenderer.invoke("handoff:cobrowse-follow", on),
+  onHandoffShellState: (callback: (state: { enabled: boolean; cobrowse: { peerName: string; following: boolean } | null }) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: { enabled: boolean; cobrowse: { peerName: string; following: boolean } | null }) => callback(state);
+    ipcRenderer.on("handoff:shell-changed", listener);
+    return () => ipcRenderer.removeListener("handoff:shell-changed", listener);
+  },
   getPortableState: (): Promise<unknown> => ipcRenderer.invoke("portable:get-state"),
   setPortableEncryption: (payload: { enabled: boolean; password?: string; confirm?: string }): Promise<unknown> =>
     ipcRenderer.invoke("portable:set-encryption", payload),

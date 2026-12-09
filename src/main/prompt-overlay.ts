@@ -23,12 +23,15 @@ export type PromptRequest = {
   choices?: PromptChoice[];
   primary: string;
   secondary: string;
+  /** Optional third button, shown first (e.g. "Cancel" next to two ways of continuing). */
+  tertiary?: string;
   danger?: boolean;
 };
 
 export type PromptResult =
   | { action: "primary"; username?: string; password?: string; selected?: string[] }
   | { action: "secondary" }
+  | { action: "tertiary" }
   | { action: "dismiss" };
 
 export type PromptOverlayDeps = {
@@ -111,6 +114,7 @@ export const createPromptOverlay = (deps: PromptOverlayDeps): PromptOverlay => {
       choices: entry.request.choices,
       primary: entry.request.primary,
       secondary: entry.request.secondary,
+      tertiary: entry.request.tertiary,
       danger: entry.request.danger,
       focusFirst: entry.request.kind !== "permission",
     });
@@ -193,6 +197,8 @@ export const createPromptOverlay = (deps: PromptOverlayDeps): PromptOverlay => {
         : { action: "primary" });
     } else if (data.action === "secondary") {
       settle(entry, { action: "secondary" });
+    } else if (data.action === "tertiary" && entry.request.tertiary) {
+      settle(entry, { action: "tertiary" });
     }
   };
 

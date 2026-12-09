@@ -45,6 +45,38 @@ Notes:
 - Links opened with a middle click open in a background tab.
 - Inactive background tabs are put to sleep to free memory. In Settings → Browsing choose the idle time (never, 5 min … 4 h) and a list of sites that never sleep (a site covers its subdomains); the tab menu also has "Never sleep this site".
 
+## Devices: send tabs and share a space
+
+Optional, off by default (Settings → Devices). It lets you hand a tab over to another MonoBrowser device you own (for example the Android app) and mirror a space live.
+
+- **Local network only (LAN).** There is no relay server and no account. Devices find each other with mDNS (`_monobrowser._tcp`, advertised only while the feature is on) and talk over a direct TCP connection.
+- **Enable:** Settings → Devices → "Enable transfer between devices". While it is off, the browser neither listens nor announces anything on the network.
+- **Pair:** on one device choose "Pair a device" (menu → Devices, the command palette or Settings → Devices). It shows a QR code and a code like `ABCD-EFGH-JKMN` valid for 5 minutes. On the other device scan the QR code, or type the code / paste the text of the QR code. Both screens show a 6-digit verification code; the device that shows the QR code must approve the pairing.
+- **Send a tab:** tab menu or page menu → "Send tab to: <device>", menu → Devices, or the command palette. The receiver is asked before the tab opens (always as a normal, non-private tab in its current space) and scroll position, media time and visible form values are restored after loading. If the page has filled-in form fields you are asked first (field names are listed, never values) and can send "With fields", "Without fields" or cancel. Password, payment and one-time-code fields are never captured.
+- **Continue from another device:** menu → Devices → "Continue from" lists the tabs open on the other device (grouped by space); a tab pulled this way is sent without form values.
+- **Share a space live:** menu → Devices → "Share space live with". The other device is asked, then gets a new space "<space> · <device>" whose tabs mirror yours in both directions (open, close, navigate, reorder). "Follow" makes your window follow the other device's active tab and scroll position. While active, the toolbar shows "Shared space with <device>" with Follow and Stop buttons (in compact mode it is part of the revealed toolbar). Only one shared space at a time; either side can stop it, and losing the connection ends it.
+- **What never leaves the device:** private tabs, MonoBrowser internal pages and anything that is not `http(s)`.
+
+Protocol specification, message types and test vectors: [`docs/handoff-protocol.md`](docs/handoff-protocol.md), `docs/handoff-test-vectors.json` (`npm test` checks the implementation against the vectors; the Android repository runs the real TypeScript channel in its JVM tests).
+
+### Security model
+
+- Every device has a long-term X25519 key pair; the device id is the first 16 bytes of SHA-256 of its public key.
+- Sessions use the Noise protocol (`Noise_XX_25519_AESGCM_SHA256`, and `XXpsk3` while pairing with the one-time code) with AES-256-GCM transport encryption; nothing reaches the application layer before the handshake authenticated the paired key. Unknown devices are dropped; pairing needs the one-time code (3 failed attempts close the pairing window) and the user's approval.
+- Everything received from a peer is treated as untrusted: messages are strictly validated and only `http(s)` URLs are opened.
+- The private key is stored in `userData/handoff/identity.json`, encrypted with Electron `safeStorage` (OS keyring) when available. Without a keyring (for example a bare Linux session) it is stored in plain text with file mode `0600`. Paired devices are in `userData/handoff/devices.json`, settings in `handoff-settings.json`. Forgetting a device removes its key; deleting `handoff/` resets the identity.
+- The listener (random TCP port, remembered between runs) and the mDNS advertisement exist only while the feature is enabled.
+
+### Dependencies added for this feature
+
+| Package | License |
+| --- | --- |
+| `bonjour-service` (mDNS discovery) | MIT |
+| `multicast-dns`, `dns-packet`, `thunky`, `fast-deep-equal`, `@leichtgewicht/ip-codec` (dependencies of `bonjour-service`) | MIT |
+| `qrcode-generator` (pairing QR code) | MIT |
+
+See `THIRD-PARTY-NOTICES.md` for the copyright notices.
+
 ## Security notes
 
 - Windows installers are not code-signed, so SmartScreen may show a warning on first run.

@@ -8,13 +8,14 @@ type PromptPayload = {
   choices?: { id: string; label: string; checked?: boolean }[];
   primary: string;
   secondary: string;
+  tertiary?: string;
   danger?: boolean;
   focusFirst: boolean;
 };
 
 type PromptApi = {
   onShow: (callback: (payload: PromptPayload) => void) => () => void;
-  submit: (id: number, result: { action: "primary" | "secondary"; username?: string; password?: string; selected?: string[] }) => void;
+  submit: (id: number, result: { action: "primary" | "secondary" | "tertiary"; username?: string; password?: string; selected?: string[] }) => void;
   reportHeight: (height: number) => void;
 };
 
@@ -36,6 +37,7 @@ const usernameInput = document.getElementById("username") as HTMLInputElement;
 const passwordInput = document.getElementById("password") as HTMLInputElement;
 const primaryButton = document.getElementById("primary") as HTMLButtonElement;
 const secondaryButton = document.getElementById("secondary") as HTMLButtonElement;
+const tertiaryButton = document.getElementById("tertiary") as HTMLButtonElement;
 
 let currentId = -1;
 let hasFields = false;
@@ -49,7 +51,7 @@ let done = false;
 
 const reportHeight = (): void => window.promptApi.reportHeight(Math.ceil(wrap.getBoundingClientRect().height));
 
-const finish = (action: "primary" | "secondary"): void => {
+const finish = (action: "primary" | "secondary" | "tertiary"): void => {
   if (done) return;
   done = true;
   if (hasChoices && action === "primary") {
@@ -101,6 +103,8 @@ const show = (payload: PromptPayload): void => {
   passwordInput.value = "";
   primaryButton.textContent = payload.primary;
   secondaryButton.textContent = payload.secondary;
+  tertiaryButton.hidden = !payload.tertiary;
+  tertiaryButton.textContent = payload.tertiary ?? "";
   primaryButton.classList.toggle("danger", Boolean(payload.danger));
   reportHeight();
   if (payload.focusFirst) {
@@ -113,4 +117,5 @@ form.addEventListener("submit", (event) => {
   finish("primary");
 });
 secondaryButton.addEventListener("click", () => finish("secondary"));
+tertiaryButton.addEventListener("click", () => finish("tertiary"));
 window.promptApi.onShow(show);

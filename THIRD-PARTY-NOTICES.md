@@ -36,6 +36,38 @@ remains under MIT.
 - License: MIT
 - Source: https://github.com/samuelmaddock/electron-browser-shell
 
+### bonjour-service
+
+- Copyright: Copyright (c) 2021 ON LX Limited; portions Copyright (c) 2015-2016 Thomas Watson Steen
+- License: MIT
+- Source: https://github.com/onlxltd/bonjour-service
+- Used for mDNS/DNS-SD discovery of paired devices (only while "Devices" is enabled).
+
+### multicast-dns, dns-packet, thunky (dependencies of bonjour-service)
+
+- Copyright: Copyright (c) 2015 Mathias Buus (multicast-dns); Copyright (c) 2016 Mathias Buus (dns-packet); Copyright (c) 2018 Mathias Buus (thunky)
+- License: MIT
+- Source: https://github.com/mafintosh/multicast-dns, https://github.com/mafintosh/dns-packet, https://github.com/mafintosh/thunky
+
+### fast-deep-equal (dependency of bonjour-service)
+
+- Copyright: Copyright (c) 2017 Evgeny Poberezkin
+- License: MIT
+- Source: https://github.com/epoberezkin/fast-deep-equal
+
+### @leichtgewicht/ip-codec (dependency of dns-packet)
+
+- Copyright: Copyright (c) 2021 Martin Heidegger
+- License: MIT
+- Source: https://github.com/martinheidegger/ip-codec
+
+### qrcode-generator
+
+- Copyright: Copyright (c) 2009 Kazuhiko Arase
+- License: MIT
+- Source: https://github.com/kazuhikoarase/qrcode-generator
+- Used for the pairing QR code. "QR Code" is a registered trademark of DENSO WAVE INCORPORATED.
+
 ### Electron (runtime)
 
 - License: MIT
@@ -59,7 +91,7 @@ application code):
 The exact list URLs used by the app are defined in `src/main/main.ts`
 (`ADBLOCK_LISTS`).
 
-## Full text of the MIT license (tldts-experimental, electron-updater, electron-chrome-extensions, electron-chrome-web-store)
+## Full text of the MIT license (tldts-experimental, electron-updater, electron-chrome-extensions, electron-chrome-web-store, bonjour-service, multicast-dns, dns-packet, thunky, fast-deep-equal, @leichtgewicht/ip-codec, qrcode-generator)
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy

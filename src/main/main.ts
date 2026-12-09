@@ -76,6 +76,11 @@ import { renderPortableSettingsCard } from "./portable-settings-card.js";
 import { checkForNewerRelease, getUpdateMode } from "./portable-update-runtime.js";
 import { buildNewVersionNotice } from "./portable-update.js";
 import { buildLocalServersNotice, findLocalWebServers } from "./localhost-scan.js";
+import { createHandoffRuntime, type BridgeTab } from "./handoff-runtime.js";
+import { fmt as handoffFmt, handoffCopy } from "./handoff-i18n.js";
+import { renderHandoffSettingsCard } from "./handoff-settings-card.js";
+import { escapeMenuHtml, renderDevicesSubmenu, renderRemoteTabsBody, renderSendRows } from "./handoff-menu.js";
+import { isShareableTab, mergeOrderIntoSlots } from "./handoff-tabs.js";
 
 type TabState = {
   id: number;
@@ -1487,6 +1492,7 @@ const broadcastTabsState = (): void => {
     }
     compactChrome?.getContents()?.send("tabs:state", payload);
     shellOverlay.refresh();
+    handoff.onTabsChanged();
     // Nakładki nie wyświetlają favikon – nie wysyłamy im dużych data URL.
     const lightPayload = {
       ...payload,
@@ -4260,6 +4266,7 @@ ${UI_BASE_END_CSS}
   <button type="button" class="tab" data-tab="browsing">${copy.browsingTab}</button>
   <button type="button" class="tab" data-tab="workspaces">${copy.workspacesTab}</button>
   <button type="button" class="tab" data-tab="theme">${copy.themeTab}</button>
+  <button type="button" class="tab" data-tab="devices">${handoffCopy(appLanguage).tab}</button>
   <button type="button" class="tab" data-tab="experimental">${copy.experimentalTab}</button>
 </nav>
 <main>
@@ -4334,6 +4341,9 @@ ${UI_BASE_END_CSS}
         <label class="engine"><input type="radio" name="startup-mode" value="newtab"><span class="engine-body"><span class="engine-name"><i class="engine-mark"></i>${copy.startupNewTab}</span><span class="engine-copy">${copy.startupNewTabDescription}</span></span></label>
       </div>
     </section>
+  </section>
+  <section id="panel-devices" class="panel" hidden>
+    ${renderHandoffSettingsCard(appLanguage)}
   </section>
   <section id="panel-experimental" class="panel" hidden>
     <section class="card exp-warning"><h2>${copy.experimentalHeading}</h2><p class="description" style="margin:0">${copy.experimentalWarning}</p></section>
@@ -4428,6 +4438,7 @@ ${UI_BASE_END_CSS}
     experimental: document.getElementById('panel-experimental'),
     theme: document.getElementById('panel-theme'),
     workspaces: document.getElementById('panel-workspaces'),
+    devices: document.getElementById('panel-devices'),
   };
   const activate = (name) => {
     tabs.forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
@@ -5055,7 +5066,7 @@ const getInternalTab = (kind: InternalKind, workspaceId: string = currentWorkspa
   getInternalTabs(kind).find((tab) => tab.workspaceId === workspaceId) ?? null;
 
 /** Pushes a data change to the open Settings tab (no reload), so its lists never go stale. */
-const notifySettingsPage = (topic: "adblock-exceptions" | "adblock-status" | "workspaces" | "tab-sleep", data: unknown): void => {
+const notifySettingsPage = (topic: "adblock-exceptions" | "adblock-status" | "workspaces" | "tab-sleep" | "handoff" | "handoff-open", data: unknown): void => {
   for (const tab of getInternalTabs("settings")) {
     const contents = getTabContents(tab);
     if (contents && !contents.isDestroyed()) contents.send("settings:data-changed", topic, data);
@@ -5944,6 +5955,8 @@ const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
     ? `<a class="menu-item" href="monobrowser-menu://split-toggle">${copy.splitClose}</a>`
     : activeTabId !== null ? buildSplitWithSubmenu(activeTabId) : "";
   const splitBaseTabId = activeTabId;
+  const handoffActiveTab = getActiveTab();
+  const devicesMenuRows = renderDevicesSubmenu(handoffCopy(appLanguage), handoff.menuState(), Boolean(handoffActiveTab && isShareableTab(handoffActiveTab)), handoffActiveTab?.id ?? null);
   const activeUrl = getBookmarkableUrl(getActiveTab()?.url ?? "");
   const currentBookmark = activeUrl ? findBookmarkByUrl(activeUrl) : undefined;
   const bookmarkRows = bookmarkEntries.map((bookmark) => `
@@ -5970,6 +5983,7 @@ const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
   <a class="menu-item" href="monobrowser-menu://extensions">${copy.extensions}</a>
   <a class="menu-item" href="monobrowser-menu://notes">${copy.notes}<span class="shortcut">Ctrl+Shift+M</span></a>
   ${splitMenuRows}
+  ${devicesMenuRows}
   <a class="menu-item" href="monobrowser-menu://compact-toggle">${copy.compact}<span class="shortcut">${layoutSettings.compactMode ? copy.on : "Ctrl+Shift+C"}</span></a>
   <details><summary>${copy.tools}</summary><div class="submenu">
     <a class="menu-item" href="monobrowser-menu://dev-tools">${copy.devTools}<span class="shortcut">F12</span></a>
@@ -5987,6 +6001,7 @@ ${POPUP_HEIGHT_REPORT_SCRIPT}</body></html>`;
 
   return openStyledPopup("navigation", position, 340, 520, html, async (actionUrl) => {
     const action = actionUrl.hostname;
+    if (await handleHandoffMenuAction(actionUrl, position)) return;
     if (action === "site-data") return openInternalPage("site-data");
     if (action === "extensions") return openInternalPage("extensions");
     if (action === "stats") return openInternalPage("stats");
@@ -6316,6 +6331,10 @@ const openPageContextMenu = async (
   const pageItems: string[] = [];
   if (pageUrl) pageItems.push(action("context-toggle-bookmark", findBookmarkByUrl(pageUrl) ? copy.removeBookmark : copy.addBookmark, "Ctrl+D"));
   pageItems.push(action("context-copy-page-address", copy.copyPageAddress));
+  if (isShareableTab(tab)) {
+    const handoffRows = renderSendRows(handoffCopy(appLanguage), handoff.onlineDevices(), "page", tab.id);
+    if (handoffRows) pageItems.push(handoffRows);
+  }
   if (getPreviewIdFor(tab.id) !== null) pageItems.push(action("context-responsive-preview-off", copy.responsivePreviewOff));
   else if (isPreviewableUrl(tab.url)) pageItems.push(action("context-responsive-preview", copy.responsivePreview));
   pageItems.push(action("context-save-page", copy.savePage, "Ctrl+S"));
@@ -6369,6 +6388,7 @@ const openPageContextMenu = async (
 
   return openStyledPopup("context", anchor, popupWidth, preferredHeight, html, async (actionUrl) => {
     if (contents.isDestroyed()) return;
+    if (await handleHandoffMenuAction(actionUrl, anchor)) return;
     switch (actionUrl.hostname) {
       case "context-open-link-here": await contents.loadURL(linkUrl!); break;
       case "context-open-glance": openGlance(linkUrl!, tab); break;
@@ -6507,6 +6527,7 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
   const sleepSiteHostRaw = !tab.internalKind && /^https?:/i.test(tabUrl) ? normalizeSleepSite(tabUrl) : null;
   const sleepSiteListed = sleepSiteHostRaw !== null && tabSleepSettings.neverSleepSites.includes(sleepSiteHostRaw);
   const sleepSiteHost = sleepSiteHostRaw !== null && (sleepSiteListed || !isSiteExcludedFromSleep(tabUrl, tabSleepSettings.neverSleepSites)) ? sleepSiteHostRaw : null;
+  const handoffSendRows = isShareableTab(tab) ? renderSendRows(handoffCopy(appLanguage), handoff.onlineDevices(), "tab", tab.id) : "";
   const orderedTabs = getOrderedTabRecords();
   const tabIndex = orderedTabs.findIndex((entry) => entry.id === tab.id);
   const tabsToRight = orderedTabs.slice(tabIndex + 1).filter((entry) => !entry.isPinned);
@@ -6518,6 +6539,7 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
       action("tab-toggle-mute", tab.isMuted ? copy.unmute : copy.mute),
       ...(tab.internalKind ? [] : [action("tab-toggle-keep-awake", tab.keepAwake ? copy.allowSleep : copy.keepAwake)]),
       ...(sleepSiteHost ? [action("tab-toggle-sleep-site", sleepSiteListed ? copy.removeSleepSite : copy.neverSleepSite)] : []),
+      ...(handoffSendRows ? [handoffSendRows] : []),
     ],
     splitRegistry.groupOf(tab.id)
       ? [action("tab-split-close", copy.splitClose)]
@@ -6544,6 +6566,7 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
 
   return openStyledPopup("context", position, 340, preferredHeight, html, async (actionUrl) => {
     const currentTab = tabs.get(tabId);
+    if (await handleHandoffMenuAction(actionUrl, position)) return;
     if (handleSplitSubmenuAction(tabId, actionUrl)) return;
     switch (actionUrl.hostname) {
       case "tab-duplicate": if (currentTab) createTab(currentTab.url, true, currentTab.isPrivate); break;
@@ -7258,6 +7281,16 @@ const buildPaletteItems = (): PaletteItem[] => {
     },
   ];
 
+  const handoffText = handoffCopy(appLanguage);
+  const handoffActive = getActiveTab();
+  for (const device of handoff.onlineDevices()) {
+    if (handoffActive && isShareableTab(handoffActive)) items.push({ id: `handoff-send:${device.id}`, kind: "command", label: handoffFmt(handoffText.paletteSend, { device: device.name }), keywords: handoffText.paletteKeywords });
+    items.push({ id: `handoff-continue:${device.id}`, kind: "command", label: handoffFmt(handoffText.paletteContinue, { device: device.name }), keywords: handoffText.paletteKeywords });
+    if (!handoff.isCobrowseActive()) items.push({ id: `handoff-share:${device.id}`, kind: "command", label: handoffFmt(handoffText.paletteShare, { device: device.name }), keywords: handoffText.paletteKeywords });
+  }
+  items.push({ id: "handoff-pair", kind: "command", label: handoffText.palettePair, keywords: handoffText.paletteKeywords });
+  if (handoff.isCobrowseActive()) items.push({ id: "handoff-stop", kind: "command", label: handoffText.paletteStop, keywords: handoffText.paletteKeywords });
+
   items.push({ id: "workspace-new", kind: "command", label: pl ? "Nowa przestrzeń" : "New space", keywords: "nowa przestrzen new space workspace" });
   for (const workspace of workspaces) {
     const name = workspaceDisplayName(workspace, appLanguage);
@@ -7331,6 +7364,14 @@ const executePaletteCommand = async (id: string): Promise<void> => {
 
   if (id.startsWith("workspace:")) {
     switchWorkspace(id.slice("workspace:".length), true);
+    return;
+  }
+  if (id.startsWith("handoff-")) {
+    const [command, deviceId = ""] = id.split(":");
+    const target = new URL(`monobrowser-menu://${command}`);
+    if (deviceId) target.searchParams.set("d", deviceId);
+    if (command === "handoff-send" && activeTabId !== null) target.searchParams.set("t", String(activeTabId));
+    await handleHandoffMenuAction(target, getCenteredAnchor());
     return;
   }
 
@@ -9988,8 +10029,129 @@ const onTrusted = (
   });
 };
 
+// ── Przesyłanie kart między urządzeniami (handoff) i wspólne przestrzenie ────
+// Logika: handoff-runtime.ts (+ handoff/*); tu tylko most do kart, przestrzeni, monitów i okien.
+const toBridgeTab = (tab: TabRecord): BridgeTab => ({
+  id: tab.id, title: tab.title, url: tab.url, isPrivate: tab.isPrivate, internalKind: tab.internalKind,
+  workspaceId: tab.workspaceId, isLoading: tab.isLoading, isSleeping: tab.isSleeping,
+});
+
+const handoff = createHandoffRuntime({
+  language: () => (appLanguage === "pl" ? "pl" : "en"),
+  writeJson: (filePath, value) => writeJsonAtomically(filePath, value),
+  allTabs: () => Array.from(tabs.values()).map(toBridgeTab),
+  workspaceTabs: (workspaceId) => orderTabsForWorkspace(Array.from(tabs.values()), workspaceId).map(toBridgeTab),
+  activeTab: () => (activeTabId === null || !tabs.has(activeTabId) ? null : toBridgeTab(tabs.get(activeTabId)!)),
+  workspaceName: (workspaceId) => {
+    const workspace = getWorkspace(workspaceId);
+    return workspace ? workspaceDisplayName(workspace, appLanguage) : "";
+  },
+  workspaceExists: (workspaceId) => getWorkspace(workspaceId) !== undefined,
+  contentsOf: (tabId) => getTabContents(tabs.get(tabId)),
+  openTab: (url, workspaceId, makeActive) => {
+    if (!isHttpUrl(url)) return null;
+    const id = createTab(url, makeActive, false);
+    const tab = tabs.get(id);
+    if (!tab) return null;
+    if (workspaceId && getWorkspace(workspaceId)) {
+      if (tab.workspaceId !== workspaceId) {
+        tab.workspaceId = workspaceId;
+        appendTabToEndOfOrder(tab);
+      }
+      // A space that only holds its auto-created start page gives it up for the first real tab.
+      discardPlaceholderTabs(workspaceId, id);
+      broadcastTabsState();
+    }
+    return id;
+  },
+  navigateTab: (tabId, url) => {
+    const tab = tabs.get(tabId);
+    if (!tab || tab.internalKind || !isHttpUrl(url)) return;
+    const contents = getTabContents(tab);
+    if (!contents) {
+      tab.url = url;
+      broadcastTabsState();
+      return;
+    }
+    contents.loadURL(resolveUrlForLoading(url)).catch(logNavigationError);
+  },
+  closeTab: (tabId) => { requestCloseTab(tabId); },
+  reorderTabs: (desired) => {
+    const current = Array.from(tabs.keys());
+    const order = mergeOrderIntoSlots(current, desired);
+    if (order.every((id, index) => id === current[index])) return;
+    const reordered = order.map((id) => tabs.get(id)!);
+    tabs.clear();
+    for (const tab of reordered) tabs.set(tab.id, tab);
+    broadcastTabsState();
+  },
+  activateTab: (tabId) => { if (setActiveTab(tabId)) broadcastTabsState(); },
+  createWorkspace: (name) => createWorkspaceAndSwitch({ name })?.id ?? null,
+  prompt: (request, signal) => (promptOverlay ? promptOverlay.request(request, signal) : Promise.resolve({ action: "dismiss" as const })),
+  toast: (message) => showToast(message),
+  pushSettings: (topic, data) => notifySettingsPage(topic as "handoff", data),
+  pushShell: (channel, data) => {
+    for (const target of [mainWindow?.webContents, compactChrome?.getContents()]) {
+      if (target && !target.isDestroyed()) target.send(channel, data);
+    }
+  },
+});
+
+/** Settings -> Devices (optionally showing a pairing QR code right away). */
+const openHandoffSettings = async (pair: boolean): Promise<void> => {
+  settingsActiveTab = "devices";
+  const wasOpen = getInternalTabs("settings").length > 0;
+  const autoPair = pair && handoff.isEnabled();
+  if (autoPair) handoff.requestAutoPair();
+  await openSettingsWindow();
+  if (wasOpen) notifySettingsPage("handoff-open", { pair: autoPair });
+};
+
+/** The "continue from <device>" popup: the other device's tabs grouped by space; a click pulls the tab. */
+const openRemoteTabsPopup = async (deviceId: string, anchor: PopupAnchor): Promise<boolean> => {
+  const result = await handoff.listRemoteTabs(deviceId);
+  if (!result.ok || !mainWindow || mainWindow.isDestroyed()) return false;
+  const copy = handoffCopy(appLanguage);
+  const html = `<!doctype html><html lang="${appLanguage}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>${escapeMenuHtml(copy.menuContinue)}</title><style id="mb-theme">${themeCss(getThemeTokens())}</style><style>${POPUP_MENU_STYLES}</style></head><body>
+<nav class="popup nav-popup nav-menu" aria-label="${escapeMenuHtml(copy.menuContinue)}">${renderRemoteTabsBody(copy, result.device, result.tabs)}</nav>
+${POPUP_HEIGHT_REPORT_SCRIPT}</body></html>`;
+  return openStyledPopup("navigation", anchor, 380, Math.min(620, 90 + result.tabs.length * 38), html, async (actionUrl) => {
+    await handleHandoffMenuAction(actionUrl, anchor);
+  });
+};
+
+/** Handles every monobrowser-menu://handoff-* link (hamburger, tab menu, page menu, "continue" popup). */
+const handleHandoffMenuAction = async (actionUrl: URL, anchor: PopupAnchor | null): Promise<boolean> => {
+  const name = actionUrl.hostname;
+  if (!name.startsWith("handoff-")) return false;
+  const device = actionUrl.searchParams.get("d") ?? "";
+  switch (name) {
+    case "handoff-enable": await openHandoffSettings(false); break;
+    case "handoff-pair": await openHandoffSettings(true); break;
+    case "handoff-send": {
+      const tabId = Number(actionUrl.searchParams.get("t"));
+      if (Number.isInteger(tabId)) await handoff.sendTab(device, tabId);
+      break;
+    }
+    case "handoff-continue": if (anchor) await openRemoteTabsPopup(device, anchor); break;
+    case "handoff-share": handoff.startCobrowse(device); break;
+    case "handoff-stop": handoff.stopCobrowse(); break;
+    case "handoff-pull": {
+      const tid = actionUrl.searchParams.get("t");
+      if (tid) await handoff.pullTab(device, tid);
+      break;
+    }
+  }
+  return true;
+};
+
+/** Anchor for popups opened without a button (command palette): top centre of the window. */
+const getCenteredAnchor = (): PopupAnchor => ({ x: Math.round(((mainWindow?.getContentSize()[0]) ?? 800) / 2), y: 72 });
+
 const registerIpc = (): void => {
   registerPortableIpc(handleTrusted);
+  handoff.registerIpc(handleTrusted);
   handleTrusted("tabs:create", (_event, initialUrl?: string) => {
     return openNewTab(initialUrl);
   });
@@ -11320,6 +11482,8 @@ const bootstrap = async (): Promise<void> => {
   destroySplashWindow();
 
   scheduleAutoUpdateChecks();
+  // Device handoff: the network listener only starts when the user enabled it.
+  void handoff.init().catch((error) => console.warn("Handoff init failed:", error));
 };
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -11349,6 +11513,7 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("before-quit", () => {
+  handoff.shutdown();
   flushSessionSync();
   flushZoomSync();
   if (statsDirty) {

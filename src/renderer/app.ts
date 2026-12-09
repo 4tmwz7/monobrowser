@@ -112,7 +112,13 @@ type BrowserApi = {
   getPathForFile: (file: File) => string;
   openDropped: (payload: { uriList: string; text: string; filePaths: string[] }) => Promise<number>;
   triggerPaletteShortcut: () => void;
+  handoffGetShellState: () => Promise<unknown>;
+  handoffCobrowseStop: () => Promise<unknown>;
+  handoffCobrowseFollow: (on: boolean) => Promise<unknown>;
+  onHandoffShellState: (callback: (state: ShareState) => void) => () => void;
 };
+
+type ShareState = { enabled: boolean; cobrowse: { peerName: string; following: boolean } | null };
 
 declare global {
   interface Window {
@@ -181,6 +187,7 @@ const translations = {
     zoomReset: "Powiększenie strony — kliknij, aby przywrócić 100% (Ctrl+0)",
     workspaces: "Przestrzenie", workspace: "Przestrzeń", newWorkspace: "Nowa przestrzeń",
     extensions: "Rozszerzenia",
+    shareWith: "Wspólna przestrzeń z {name}", shareFollow: "Śledź", shareFollowTitle: "Śledź widok urządzenia {name}", shareStop: "Zatrzymaj", shareStopTitle: "Zatrzymaj wspólną przestrzeń",
   },
   en: {
     tabs: "Tabs", newTab: "New tab", closeTab: "Close tab (Ctrl+W)",
@@ -197,6 +204,7 @@ const translations = {
     zoomReset: "Page zoom — click to reset to 100% (Ctrl+0)",
     workspaces: "Spaces", workspace: "Space", newWorkspace: "New space",
     extensions: "Extensions",
+    shareWith: "Shared space with {name}", shareFollow: "Follow", shareFollowTitle: "Follow the view of {name}", shareStop: "Stop", shareStopTitle: "Stop the shared space",
   },
 } as const;
 
@@ -242,6 +250,31 @@ const reloadButton = document.getElementById("reload") as HTMLButtonElement;
 const siteInfoButton = document.getElementById("site-info-button") as HTMLButtonElement;
 const menuButton = document.getElementById("menu-button") as HTMLButtonElement;
 const zoomPill = document.getElementById("zoom-pill") as HTMLButtonElement;
+const shareBar = document.getElementById("share-bar") as HTMLDivElement;
+const shareLabel = document.getElementById("share-label") as HTMLSpanElement;
+const shareFollow = document.getElementById("share-follow") as HTMLButtonElement;
+const shareStop = document.getElementById("share-stop") as HTMLButtonElement;
+const shareStopText = document.getElementById("share-stop-text") as HTMLSpanElement;
+let shareState: ShareState | null = null;
+
+// Co-browsing indicator: shown while a shared space with another device is active (also in the compact-mode chrome overlay).
+const renderShare = (): void => {
+  const cobrowse = shareState?.cobrowse ?? null;
+  shareBar.hidden = !cobrowse;
+  if (!cobrowse) return;
+  const copy = translations[state.language];
+  const label = copy.shareWith.replace("{name}", cobrowse.peerName);
+  shareLabel.textContent = label;
+  shareBar.title = label;
+  shareBar.setAttribute("aria-label", label);
+  shareFollow.textContent = copy.shareFollow;
+  shareFollow.title = copy.shareFollowTitle.replace("{name}", cobrowse.peerName);
+  shareFollow.setAttribute("aria-label", shareFollow.title);
+  shareFollow.setAttribute("aria-pressed", String(cobrowse.following));
+  shareStopText.textContent = copy.shareStop;
+  shareStop.title = copy.shareStopTitle;
+  shareStop.setAttribute("aria-label", copy.shareStopTitle);
+};
 const newTabButton = document.getElementById("new-tab") as HTMLButtonElement;
 const chromeBar = document.getElementById("chrome") as HTMLDivElement;
 const wsSwitch = document.getElementById("ws-switch") as HTMLButtonElement;
@@ -286,6 +319,7 @@ const applyLanguage = (language: AppLanguage): void => {
   addressInput.placeholder = copy.addressPlaceholder;
   placeholderNew.textContent = copy.newTab;
   placeholderHint.textContent = copy.emptyHint;
+  renderShare();
   menuButton.title = copy.menu;
   menuButton.setAttribute("aria-label", copy.menu);
   extensionsButton.title = copy.extensions;
@@ -1339,6 +1373,13 @@ const wireEvents = (): void => {
       addressInput.select();
     }
   });
+
+  shareFollow.addEventListener("click", () => {
+    void window.browserApi.handoffCobrowseFollow(shareFollow.getAttribute("aria-pressed") !== "true");
+  });
+  shareStop.addEventListener("click", () => { void window.browserApi.handoffCobrowseStop(); });
+  window.browserApi.onHandoffShellState((next) => { shareState = next; renderShare(); });
+  void window.browserApi.handoffGetShellState().then((next) => { shareState = next as ShareState; renderShare(); }).catch(() => undefined);
 
   zoomPill.addEventListener("click", () => {
     void window.browserApi.resetZoom();
