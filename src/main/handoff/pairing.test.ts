@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
-import { deviceIdFromKey, encodePairingUri, generatePairCode, isUsableAddress, normalizePairCode, parsePairingUri, sanitizeName, shortAuthString, toBase64Url } from "./pairing.js";
+import { callbackTag, deviceIdFromKey, encodePairingUri, generatePairCode, isUsableAddress, normalizePairCode, parsePairingUri, sanitizeName, shortAuthString, toBase64Url } from "./pairing.js";
 
 const key = randomBytes(32);
 const offer = { id: deviceIdFromKey(key), name: "Phone", key, code: generatePairCode(randomBytes), port: 5000, addrs: ["192.168.0.2"] };
@@ -43,4 +43,9 @@ test("sanitizeName strips control characters and truncates", () => {
 
 test("short authentication string has the form 000 000", () => {
   assert.match(shortAuthString(randomBytes(32)), /^\d{3} \d{3}$/);
+});
+
+test("callback tag test vector (shared with the Android app)", () => {
+  assert.equal(callbackTag("ABCDEFGHJKMN"), "8332f7143f30cf1a");
+  assert.match(callbackTag(generatePairCode(randomBytes)), /^[0-9a-f]{16}$/);
 });

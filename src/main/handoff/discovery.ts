@@ -1,19 +1,21 @@
 // mDNS / DNS-SD discovery (service type _monobrowser._tcp) through the MIT-licensed `bonjour-service` package.
 // The Bonjour socket is created lazily and destroyed in stop(): nothing touches the network while handoff is disabled.
-// TXT record: v=1, id=<32 hex device id>, pair=1 while a pairing window is open. No device name is advertised.
+// TXT record: v=1, id=<32 hex device id>, pair=1 while a pairing window is open,
+// cb=<16 hex callback tag> while this device waits for the other side to dial it back (see callbackTag). No device name is advertised.
 import Bonjour from "bonjour-service";
-import { SERVICE_TYPE, isDeviceId, isUsableAddress } from "./pairing.js";
+import { SERVICE_TYPE, isCallbackTag, isDeviceId, isUsableAddress } from "./pairing.js";
 import type { DiscoveredService, Discovery } from "./manager.js";
 
 export const serviceInstanceName = (id: string): string => `mb-${id.slice(0, 12)}`;
 
-export const parseServiceTxt = (txt: unknown): { id: string; pairing: boolean } | null => {
+export const parseServiceTxt = (txt: unknown): { id: string; pairing: boolean; callback: string | null } | null => {
   if (typeof txt !== "object" || txt === null) return null;
   const record = txt as Record<string, unknown>;
   const text = (value: unknown): string => (Buffer.isBuffer(value) ? value.toString("utf8") : typeof value === "string" ? value : "");
   const id = text(record.id);
   if (text(record.v) !== "1" || !isDeviceId(id)) return null;
-  return { id, pairing: text(record.pair) === "1" };
+  const callback = text(record.cb);
+  return { id, pairing: text(record.pair) === "1", callback: isCallbackTag(callback) ? callback : null };
 };
 
 export class BonjourDiscovery implements Discovery {
@@ -27,14 +29,14 @@ export class BonjourDiscovery implements Discovery {
     return this.bonjour;
   }
 
-  publish(info: { id: string; port: number; pairing: boolean }): void {
-    const key = `${info.id}:${info.port}:${info.pairing}`;
+  publish(info: { id: string; port: number; pairing: boolean; callback: string | null }): void {
+    const key = `${info.id}:${info.port}:${info.pairing}:${info.callback ?? ""}`;
     if (key === this.publishedKey) return;
     this.unpublish();
     this.publishedKey = key;
     this.published = this.instance().publish({
       name: serviceInstanceName(info.id), type: SERVICE_TYPE, protocol: "tcp", port: info.port,
-      txt: { v: "1", id: info.id, pair: info.pairing ? "1" : "0" },
+      txt: { v: "1", id: info.id, pair: info.pairing ? "1" : "0", ...(info.callback ? { cb: info.callback } : {}) },
     });
   }
 
@@ -52,7 +54,7 @@ export class BonjourDiscovery implements Discovery {
       const addrs = (service.addresses ?? []).filter(isUsableAddress);
       if (addrs.length === 0 || !Number.isInteger(service.port)) return;
       names.set(service.fqdn, txt.id);
-      onUp({ id: txt.id, addrs, port: service.port, pairing: txt.pairing });
+      onUp({ id: txt.id, addrs, port: service.port, pairing: txt.pairing, callback: txt.callback });
     };
     const browser = this.instance().find({ type: SERVICE_TYPE, protocol: "tcp" });
     browser.on("up", report);

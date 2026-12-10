@@ -3,18 +3,19 @@
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import { randomBytes } from "node:crypto";
-import { SecureChannel, type AcceptHooks, type Identity } from "./channel.js";
+import { isConnectFailure, SecureChannel, type AcceptHooks, type Identity } from "./channel.js";
 import {
-  deviceIdFromKey, fromBase64Url, generatePairCode, isUsableAddress, normalizePairCode, PROTOCOL_VERSION, sanitizeName, shortAuthString, toBase64Url,
+  callbackTag, deviceIdFromKey, fromBase64Url, generatePairCode, isUsableAddress, normalizePairCode, PROTOCOL_VERSION, sanitizeName, shortAuthString, toBase64Url,
   type PairingOffer,
 } from "./pairing.js";
 import type { Message, Platform } from "./protocol.js";
 
 export type PairedDevice = { id: string; name: string; key: string; pairedAt: number; addrs: string[]; port: number | null; lastSeen: number | null };
 
-export type DiscoveredService = { id: string; addrs: string[]; port: number; pairing: boolean };
+/** `callback`: callback tag (TXT `cb`) while the device waits for the other side to dial it back during pairing, else null. */
+export type DiscoveredService = { id: string; addrs: string[]; port: number; pairing: boolean; callback: string | null };
 export interface Discovery {
-  publish(info: { id: string; port: number; pairing: boolean }): void;
+  publish(info: { id: string; port: number; pairing: boolean; callback: string | null }): void;
   browse(onUp: (service: DiscoveredService) => void, onDown: (id: string) => void): () => void;
   stop(): void;
 }
@@ -39,16 +40,28 @@ export type ManagerOptions = {
   port?: number;
   onPortChosen?: (port: number) => void;
   now?: () => number;
+  /** Test hook: shorten the callback / reconnect timings. */
+  timings?: Partial<{ callbackWaitMs: number; largerDialDelayMs: number; reconnectSmallerMs: number; reconnectLargerMs: number }>;
 };
 
 const PAIRING_WINDOW_MS = 5 * 60_000;
 const PAIRING_MAX_FAILURES = 3;
+const CALLBACK_WAIT_MS = 60_000;
+const LARGER_DIAL_DELAY_MS = 5000;
+const RECONNECT_SMALLER_MS = 2000;
+const RECONNECT_LARGER_MS = 6000;
 const HELLO_TIMEOUT_MS = 5000;
 const MAX_PENDING_SOCKETS = 8;
 const CAPS = ["tabs", "handoff", "cobrowse"];
 
 type Live = { channel: SecureChannel; hello: Extract<Message, { t: "hello" }> | null };
-type PairingWindow = { code: string; expiresAt: number; failures: number; timer: NodeJS.Timeout };
+type PairingWindow = { code: string; tag: string; expiresAt: number; failures: number; timer: NodeJS.Timeout; tried: Set<string> };
+/** The scanner / typed-code side could not dial the device showing the code: it advertises a callback tag and waits to be dialed. */
+type CallbackWait = {
+  code: string; tag: string; expectedKey: Buffer | null; fallbackPort: number | null; timer: NodeJS.Timeout; originalError: unknown;
+  resolve: (device: PairedDevice) => void; reject: (error: unknown) => void;
+};
+type DialResult = { channel: SecureChannel; host: string; port: number } | { error: unknown; connectOnly: boolean };
 
 export class HandoffManager extends EventEmitter {
   private devices: PairedDevice[];
@@ -58,7 +71,9 @@ export class HandoffManager extends EventEmitter {
   private readonly services = new Map<string, DiscoveredService>();
   private readonly connecting = new Map<string, Promise<void>>();
   private readonly reconnect = new Map<string, { timer: NodeJS.Timeout; delay: number }>();
+  private readonly delayedDial = new Map<string, NodeJS.Timeout>();
   private pairing: PairingWindow | null = null;
+  private callbackWait: CallbackWait | null = null;
   private stopBrowse: (() => void) | null = null;
   private pendingSockets = 0;
   private readonly now: () => number;
@@ -99,11 +114,14 @@ export class HandoffManager extends EventEmitter {
 
   disable(): void {
     this.cancelPairing();
+    this.cancelCallbackWait();
     this.stopBrowse?.();
     this.stopBrowse = null;
     this.options.discovery.stop();
     for (const entry of this.reconnect.values()) clearTimeout(entry.timer);
     this.reconnect.clear();
+    for (const timer of this.delayedDial.values()) clearTimeout(timer);
+    this.delayedDial.clear();
     for (const live of [...this.live.values()]) live.channel.close();
     this.live.clear();
     this.services.clear();
@@ -115,7 +133,7 @@ export class HandoffManager extends EventEmitter {
   }
 
   private publish(): void {
-    if (this.server) this.options.discovery.publish({ id: this.options.identity.id, port: this.port, pairing: this.pairing !== null });
+    if (this.server) this.options.discovery.publish({ id: this.options.identity.id, port: this.port, pairing: this.pairing !== null, callback: this.callbackWait?.tag ?? null });
   }
 
   private startBrowse(): void {
@@ -141,10 +159,18 @@ export class HandoffManager extends EventEmitter {
     this.devices = this.devices.filter((device) => device.id !== id);
     this.live.get(id)?.channel.close();
     this.live.delete(id);
-    const timer = this.reconnect.get(id);
-    if (timer) clearTimeout(timer.timer);
-    this.reconnect.delete(id);
+    this.clearRedial(id);
     this.save();
+  }
+
+  /** Drops the pending reconnect and delayed-dial timers of a device (it is connected, or forgotten). */
+  private clearRedial(id: string): void {
+    const reconnect = this.reconnect.get(id);
+    if (reconnect) clearTimeout(reconnect.timer);
+    this.reconnect.delete(id);
+    const delayed = this.delayedDial.get(id);
+    if (delayed) clearTimeout(delayed);
+    this.delayedDial.delete(id);
   }
 
   private addDevice(key: Buffer, name: string, addrs: string[], port: number | null): PairedDevice {
@@ -180,7 +206,7 @@ export class HandoffManager extends EventEmitter {
     if (!this.server) throw new Error("handoff is not enabled");
     this.cancelPairing();
     const code = generatePairCode(randomBytes);
-    const window: PairingWindow = { code, expiresAt: this.now() + PAIRING_WINDOW_MS, failures: 0, timer: setTimeout(() => this.cancelPairing(), PAIRING_WINDOW_MS) };
+    const window: PairingWindow = { code, tag: callbackTag(code), expiresAt: this.now() + PAIRING_WINDOW_MS, failures: 0, timer: setTimeout(() => this.closePairingWindow(), PAIRING_WINDOW_MS), tried: new Set() };
     this.pairing = window;
     this.publish();
     this.emit("state");
@@ -190,7 +216,14 @@ export class HandoffManager extends EventEmitter {
     };
   }
 
+  /** Cancels our own pairing window and a pending callback wait (the UI left show / scan mode). */
   cancelPairing(): void {
+    this.closePairingWindow();
+    this.cancelCallbackWait();
+  }
+
+  /** Closes only our own window (also used when it is consumed: single-use). */
+  private closePairingWindow(): void {
     if (!this.pairing) return;
     clearTimeout(this.pairing.timer);
     this.pairing = null;
@@ -203,67 +236,121 @@ export class HandoffManager extends EventEmitter {
   // ---- pairing: scanner / code side ----
 
   async pairWithOffer(offer: PairingOffer): Promise<PairedDevice> {
-    const candidates = offer.addrs.map((host) => ({ host, port: offer.port }));
-    return this.pairVia(candidates, offer.code, (key) => key.equals(offer.key));
+    this.cancelCallbackWait();
+    const result = await this.dialPair(offer.addrs.map((host) => ({ host, port: offer.port })), offer.code, (key) => key.equals(offer.key));
+    if ("channel" in result) return this.runScannerSide(result.channel, result.host, result.port);
+    if (!result.connectOnly) throw result.error;
+    return this.waitForCallback(offer.code, offer.key, offer.port, result.error);
   }
 
   /** Typed-code pairing: tries every service that currently advertises an open pairing window. */
   async pairWithCode(input: string, searchMs = 6000): Promise<PairedDevice> {
     const code = normalizePairCode(input);
     if (!code) throw new Error("bad pairing code");
+    this.cancelCallbackWait();
     const found = new Map<string, DiscoveredService>();
     const stop = this.options.discovery.browse((service) => { if (service.pairing && service.id !== this.options.identity.id) found.set(service.id, service); }, () => undefined);
+    let lastError: unknown = new Error("no device is showing a pairing code");
+    let connectOnly = true; // every attempt so far failed before any handshake (or nothing was found)
     try {
       const deadline = this.now() + searchMs;
-      let lastError: unknown = new Error("no device is showing a pairing code");
       const tried = new Set<string>();
       while (this.now() < deadline) {
         for (const service of [...found.values()]) {
           if (tried.has(service.id)) continue;
           tried.add(service.id);
-          try {
-            return await this.pairVia(service.addrs.map((host) => ({ host, port: service.port })), code, () => true);
-          } catch (error) {
-            lastError = error;
+          const result = await this.dialPair(service.addrs.map((host) => ({ host, port: service.port })), code, () => true);
+          if ("channel" in result) {
+            try {
+              return await this.runScannerSide(result.channel, result.host, result.port);
+            } catch (error) {
+              lastError = error;
+              connectOnly = false;
+            }
+          } else {
+            lastError = result.error;
+            if (!result.connectOnly) connectOnly = false;
           }
         }
         if (tried.size > 0 && tried.size >= found.size && found.size > 0) await new Promise((resolve) => setTimeout(resolve, 300));
         else await new Promise((resolve) => setTimeout(resolve, 250));
       }
-      throw lastError;
     } finally {
       stop();
     }
+    if (!connectOnly) throw lastError;
+    return this.waitForCallback(code, null, null, lastError);
   }
 
-  private async pairVia(candidates: Array<{ host: string; port: number }>, code: string, verifyKey: (key: Buffer) => boolean): Promise<PairedDevice> {
+  /** Dials the candidates one by one in pair mode; resolves with the first channel or with the last error. */
+  private async dialPair(candidates: Array<{ host: string; port: number }>, code: string, verifyKey: (key: Buffer) => boolean): Promise<DialResult> {
     let lastError: unknown = new Error("no reachable address");
+    let connectOnly = true;
     for (const candidate of candidates) {
-      let channel: SecureChannel;
       try {
-        channel = await SecureChannel.dial({ host: candidate.host, port: candidate.port, identity: this.options.identity, mode: "pair", code, verifyRemote: verifyKey });
+        const channel = await SecureChannel.dial({ host: candidate.host, port: candidate.port, identity: this.options.identity, mode: "pair", code, verifyRemote: verifyKey });
+        return { channel, host: candidate.host, port: candidate.port };
       } catch (error) {
         lastError = error;
-        continue;
+        if (!isConnectFailure(error)) connectOnly = false;
       }
-      return await new Promise<PairedDevice>((resolve, reject) => {
-        let hello: Extract<Message, { t: "hello" }> | null = null;
-        const timer = setTimeout(() => { channel.close(); reject(new Error("pairing timed out")); }, 120_000);
-        channel.on("close", () => { clearTimeout(timer); reject(new Error("pairing was declined")); });
-        channel.on("message", (message: Message) => {
-          if (message.t === "hello") { hello = message; return; }
-          if (message.t !== "pair.confirm") return;
-          clearTimeout(timer);
-          if (!message.ok || !hello) { channel.close(); reject(new Error("pairing was declined")); return; }
-          const device = this.addDevice(channel.info.remoteKey, hello.name, [candidate.host], candidate.port);
-          channel.end();
-          resolve(device);
-        });
-        channel.send(this.helloMessage());
-        this.emit("pair-sas", shortAuthString(channel.info.handshakeHash));
-      });
     }
-    throw lastError;
+    return { error: lastError, connectOnly };
+  }
+
+  /** Scanner-side logic on an established pair channel (we dialed, or the shower called back): hello, SAS, confirm, store. */
+  private runScannerSide(channel: SecureChannel, host: string | undefined, port: number | null): Promise<PairedDevice> {
+    return new Promise<PairedDevice>((resolve, reject) => {
+      let hello: Extract<Message, { t: "hello" }> | null = null;
+      const timer = setTimeout(() => { channel.close(); reject(new Error("pairing timed out")); }, 120_000);
+      channel.on("close", () => { clearTimeout(timer); reject(new Error("pairing was declined")); });
+      channel.on("message", (message: Message) => {
+        if (message.t === "hello") { hello = message; return; }
+        if (message.t !== "pair.confirm") return;
+        clearTimeout(timer);
+        if (!message.ok || !hello) { channel.close(); reject(new Error("pairing was declined")); return; }
+        const device = this.addDevice(channel.info.remoteKey, hello.name, host ? [host] : [], port);
+        channel.end();
+        resolve(device);
+      });
+      channel.send(this.helloMessage());
+      this.emit("pair-sas", shortAuthString(channel.info.handshakeHash));
+    });
+  }
+
+  /**
+   * No candidate could be dialed (firewalled shower): advertise the callback tag and let the other side dial us.
+   * Settles with the scanner-side result of the callback connection, or fails with the original dial error on timeout / cancel.
+   */
+  private waitForCallback(code: string, expectedKey: Buffer | null, fallbackPort: number | null, originalError: unknown): Promise<PairedDevice> {
+    if (!this.server) return Promise.reject(originalError);
+    return new Promise<PairedDevice>((resolve, reject) => {
+      const timer = setTimeout(() => this.cancelCallbackWait(), this.options.timings?.callbackWaitMs ?? CALLBACK_WAIT_MS);
+      timer.unref?.();
+      this.callbackWait = { code, tag: callbackTag(code), expectedKey, fallbackPort, timer, originalError, resolve, reject };
+      this.publish();
+    });
+  }
+
+  /** Ends a pending callback wait with its original dial error (timeout, cancel, disable, a new pairing call). */
+  private cancelCallbackWait(): void {
+    const wait = this.callbackWait;
+    if (!wait) return;
+    this.callbackWait = null;
+    clearTimeout(wait.timer);
+    this.publish();
+    wait.reject(wait.originalError);
+  }
+
+  /** A pair-mode channel arrived while we wait for a callback: run the scanner side on it (unless the key is not the expected one). */
+  private adoptCallback(channel: SecureChannel, wait: CallbackWait): void {
+    if (wait.expectedKey && !channel.info.remoteKey.equals(wait.expectedKey)) { channel.close(); return; }
+    this.callbackWait = null;
+    clearTimeout(wait.timer);
+    this.publish();
+    const remote = channel.remoteAddress?.replace(/^::ffff:/, "");
+    const port = this.services.get(channel.info.remoteId)?.port ?? wait.fallbackPort;
+    this.runScannerSide(channel, remote, port).then(wait.resolve, wait.reject);
   }
 
   // ---- connections ----
@@ -275,9 +362,10 @@ export class HandoffManager extends EventEmitter {
   private acceptHooks(): AcceptHooks {
     return {
       identity: this.options.identity,
-      pairingCode: () => (this.pairing && this.now() < this.pairing.expiresAt ? this.pairing.code : null),
+      pairingCode: () => this.callbackWait?.code ?? (this.pairing && this.now() < this.pairing.expiresAt ? this.pairing.code : null),
       isPaired: (key) => this.findDevice(deviceIdFromKey(key))?.key === toBase64Url(key),
       onPairFailure: () => {
+        if (this.callbackWait) return; // a bad callback handshake is not a failed guess at our own window
         if (this.pairing && ++this.pairing.failures >= PAIRING_MAX_FAILURES) this.cancelPairing();
       },
     };
@@ -294,11 +382,15 @@ export class HandoffManager extends EventEmitter {
 
   /** Common post-handshake handling for both directions. */
   private adopt(channel: SecureChannel): void {
-    if (channel.info.mode === "pair") return this.adoptPairing(channel);
+    if (channel.info.mode === "pair") {
+      const wait = this.callbackWait;
+      if (wait) return this.adoptCallback(channel, wait);
+      return this.runShowerSide(channel, channel.remoteAddress, null);
+    }
     const id = channel.info.remoteId;
     const existing = this.live.get(id);
-    if (existing && existing.channel.isOpen && existing.hello) {
-      // Two simultaneous connections: keep the one initiated by the lexicographically smaller device id.
+    if (existing && existing.channel.isOpen) {
+      // Two simultaneous connections (both sides may dial): keep the one initiated by the lexicographically smaller device id.
       const keepNew = channel.info.initiator ? this.options.identity.id < id : id < this.options.identity.id;
       if (!keepNew) { channel.close(); return; }
       existing.channel.close();
@@ -320,6 +412,7 @@ export class HandoffManager extends EventEmitter {
         if (live.hello || message.v !== PROTOCOL_VERSION) { channel.close(); return; }
         live.hello = message;
         clearTimeout(helloTimer);
+        this.clearRedial(id);
         const device = this.findDevice(id);
         if (device) { device.lastSeen = this.now(); device.name = device.name || message.name; }
         this.emit("peers");
@@ -332,9 +425,9 @@ export class HandoffManager extends EventEmitter {
     channel.send(this.helloMessage());
   }
 
-  private adoptPairing(channel: SecureChannel): void {
-    // We are the QR/code side: the window is single-use whatever happens next.
-    this.cancelPairing();
+  /** Shower-side logic on an established pair channel (accepted, or we dialed a callback): the window is single-use. */
+  private runShowerSide(channel: SecureChannel, remoteAddress: string | undefined, port: number | null): void {
+    this.closePairingWindow();
     let hello: Extract<Message, { t: "hello" }> | null = null;
     const timer = setTimeout(() => channel.close(), 120_000);
     channel.on("close", () => clearTimeout(timer));
@@ -347,7 +440,7 @@ export class HandoffManager extends EventEmitter {
         if (decided) return;
         decided = true;
         channel.send({ t: "pair.confirm", ok });
-        if (ok) this.addDevice(channel.info.remoteKey, message.name, channel.remoteAddress ? [channel.remoteAddress.replace(/^::ffff:/, "")] : [], null);
+        if (ok) this.addDevice(channel.info.remoteKey, message.name, remoteAddress ? [remoteAddress.replace(/^::ffff:/, "")] : [], port);
         channel.end();
         this.emit("pair-done", ok, message.name);
       };
@@ -398,6 +491,7 @@ export class HandoffManager extends EventEmitter {
           });
           return;
         } catch (error) {
+          if (this.isOnline(id)) return; // an inbound connection won the race while we were dialing
           lastError = error;
         }
       }
@@ -428,6 +522,28 @@ export class HandoffManager extends EventEmitter {
       this.emit("peers");
       this.maybeAutoConnect(service.id);
     }
+    const window = this.pairing;
+    if (window && service.callback && service.callback === window.tag && !window.tried.has(service.id)) {
+      window.tried.add(service.id);
+      void this.dialBack(service, window);
+    }
+  }
+
+  /** A device that could not reach us advertises the tag of our code: dial it ourselves and run the shower side there. */
+  private async dialBack(service: DiscoveredService, window: PairingWindow): Promise<void> {
+    for (const host of service.addrs) {
+      if (this.pairing !== window || this.now() >= window.expiresAt) return;
+      let channel: SecureChannel;
+      try {
+        // The pairing code (psk) already proves the peer knows the code, so any static key is accepted.
+        channel = await SecureChannel.dial({ host, port: service.port, identity: this.options.identity, mode: "pair", code: window.code, verifyRemote: () => true });
+      } catch {
+        continue;
+      }
+      if (this.pairing !== window) { channel.close(); return; } // the window was consumed or closed meanwhile
+      this.runShowerSide(channel, host, service.port);
+      return;
+    }
   }
 
   private onServiceDown(id: string): void {
@@ -435,20 +551,34 @@ export class HandoffManager extends EventEmitter {
     this.emit("peers");
   }
 
-  /** The device with the smaller id dials; the other waits (or dials on demand through connect()). */
+  /** The device with the smaller id dials at once; the larger one dials too, but only after a delay and if still not connected. */
   private maybeAutoConnect(id: string): void {
     if (!this.server || this.isOnline(id) || this.connecting.has(id)) return;
-    if (this.options.identity.id < id) this.connect(id).then(() => this.reconnect.delete(id), () => this.scheduleReconnect(id));
+    if (this.options.identity.id < id) {
+      this.connect(id).then(() => this.reconnect.delete(id), () => this.scheduleReconnect(id));
+      return;
+    }
+    if (this.delayedDial.has(id)) return;
+    const timer = setTimeout(() => {
+      this.delayedDial.delete(id);
+      if (!this.server || !this.findDevice(id) || this.isOnline(id) || this.connecting.has(id)) return;
+      this.connect(id).then(() => this.reconnect.delete(id), () => this.scheduleReconnect(id));
+    }, this.options.timings?.largerDialDelayMs ?? LARGER_DIAL_DELAY_MS);
+    timer.unref?.();
+    this.delayedDial.set(id, timer);
   }
 
   private scheduleReconnect(id: string): void {
-    if (!this.server || !this.findDevice(id) || this.options.identity.id > id || !this.services.has(id)) return;
+    if (!this.server || !this.findDevice(id) || !this.services.has(id)) return;
     const previous = this.reconnect.get(id);
     if (previous) clearTimeout(previous.timer);
-    const delay = Math.min(60_000, previous ? previous.delay * 2 : 2000);
+    const smaller = this.options.identity.id < id;
+    const base = smaller ? this.options.timings?.reconnectSmallerMs ?? RECONNECT_SMALLER_MS : this.options.timings?.reconnectLargerMs ?? RECONNECT_LARGER_MS;
+    const delay = Math.min(60_000, previous ? previous.delay * 2 : base);
     const timer = setTimeout(() => {
-      this.reconnect.delete(id);
-      if (this.services.has(id)) this.connect(id).then(() => undefined, () => this.scheduleReconnect(id));
+      // The entry stays until a connection succeeds so that failures keep doubling the delay.
+      if (this.services.has(id)) this.connect(id).then(() => this.reconnect.delete(id), () => this.scheduleReconnect(id));
+      else this.reconnect.delete(id);
     }, delay);
     timer.unref?.();
     this.reconnect.set(id, { timer, delay });

@@ -8,6 +8,7 @@ export const SERVICE_TYPE = "monobrowser";
 export const PAIR_CODE_LENGTH = 12;
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const PAIR_PSK_KEY = Buffer.from("MonoBrowser-Handoff-v1 pairing psk", "ascii");
+const PAIR_CALLBACK_KEY = Buffer.from("monobrowser-pair-callback-v1", "ascii");
 export const PROLOGUE_PREFIX = "MonoBrowser-Handoff-v1";
 
 /** Device id = first 16 bytes of SHA-256(public key), lowercase hex (32 chars). Self-certifying. */
@@ -43,6 +44,15 @@ export const normalizePairCode = (input: string): string | null => {
 export const formatPairCode = (code: string): string => code.replace(/(.{4})(?=.)/g, "$1-");
 
 export const pairPsk = (code: string): Buffer => hmacSha256(PAIR_PSK_KEY, Buffer.from(code, "ascii"));
+
+/**
+ * Public tag a device advertises (mDNS TXT `cb`) while it waits for the other side to dial it back during pairing:
+ * lowercase hex of the first 8 bytes of HMAC-SHA256("monobrowser-pair-callback-v1", NORMALIZED code). Reveals nothing usable
+ * about the code; only a device that knows the code can recognise the tag. 16 hex chars.
+ */
+export const callbackTag = (code: string): string => hmacSha256(PAIR_CALLBACK_KEY, Buffer.from(code, "ascii")).subarray(0, 8).toString("hex");
+
+export const isCallbackTag = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
 
 export const handshakePrologue = (mode: number): Buffer => Buffer.concat([Buffer.from(PROLOGUE_PREFIX, "ascii"), Buffer.from([mode])]);
 

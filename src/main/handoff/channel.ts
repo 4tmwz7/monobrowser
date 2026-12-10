@@ -12,6 +12,9 @@ export type Identity = { privateKey: Buffer; publicKey: Buffer; id: string };
 export type ChannelMode = "session" | "pair";
 export const MODE_BYTE: Record<ChannelMode, number> = { session: 1, pair: 2 };
 
+/** Marks dial errors raised while opening the TCP connection (before any handshake byte): refused, unreachable, timed out. */
+export const isConnectFailure = (error: unknown): boolean => error instanceof Error && (error as Error & { connectPhase?: boolean }).connectPhase === true;
+
 export type ChannelInfo = { mode: ChannelMode; remoteKey: Buffer; remoteId: string; handshakeHash: Buffer; initiator: boolean };
 
 export type AcceptHooks = {
@@ -72,8 +75,8 @@ export class SecureChannel extends EventEmitter {
   static dial(options: DialOptions): Promise<SecureChannel> {
     return new Promise((resolve, reject) => {
       const socket = net.connect({ host: options.host, port: options.port });
-      const connectTimer = setTimeout(() => { socket.destroy(); reject(new Error("connect timeout")); }, options.timeoutMs ?? 5000);
-      socket.once("error", (error) => { clearTimeout(connectTimer); reject(error); });
+      const connectTimer = setTimeout(() => { socket.destroy(); reject(Object.assign(new Error("connect timeout"), { connectPhase: true })); }, options.timeoutMs ?? 5000);
+      socket.once("error", (error) => { clearTimeout(connectTimer); reject(Object.assign(error, { connectPhase: true })); });
       socket.once("connect", () => {
         clearTimeout(connectTimer);
         socket.removeAllListeners("error");
