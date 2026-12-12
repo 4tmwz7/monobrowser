@@ -11,3 +11,9 @@ test("HUD pages are self-contained and expose their control functions", () => {
     assert.doesNotMatch(html, /https?:\/\//);
   }
 });
+
+test("progress HUD animates transform instead of width", () => {
+  assert.match(PROGRESS_HUD_HTML, /scaleX/);
+  assert.doesNotMatch(PROGRESS_HUD_HTML, /transition = 'width/);
+  assert.doesNotMatch(PROGRESS_HUD_HTML, /style\.width/);
+});

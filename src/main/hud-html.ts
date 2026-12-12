@@ -16,7 +16,7 @@ const wrapHud = (body: string, css: string, script: string): string =>
 /** 2 px pasek u góry strony: czarna i biała linia, żeby był widoczny na jasnych i ciemnych stronach. */
 export const PROGRESS_HUD_HTML = wrapHud(
   `<div id="bar"></div>`,
-  `#bar { height: 100%; width: 0; opacity: 0; background: linear-gradient(var(--black) 50%, var(--white) 50%); }`,
+  `#bar { height: 100%; width: 100%; transform: scaleX(0); transform-origin: 0 50%; opacity: 0; will-change: transform, opacity; background: linear-gradient(var(--black) 50%, var(--white) 50%); }`,
   `(() => {
   const bar = document.getElementById('bar');
   let token = 0;
@@ -24,15 +24,15 @@ export const PROGRESS_HUD_HTML = wrapHud(
     token += 1;
     bar.style.transition = 'none';
     bar.style.opacity = '1';
-    bar.style.width = '0';
+    bar.style.transform = 'scaleX(0)';
     void bar.offsetWidth;
-    bar.style.transition = 'width 9s cubic-bezier(.08,.6,.2,1)';
-    bar.style.width = '88%';
+    bar.style.transition = 'transform 9s cubic-bezier(.08,.6,.2,1)';
+    bar.style.transform = 'scaleX(.88)';
   };
   window.__done = () => {
     const mine = ++token;
-    bar.style.transition = 'width .15s ease-out';
-    bar.style.width = '100%';
+    bar.style.transition = 'transform .15s ease-out';
+    bar.style.transform = 'scaleX(1)';
     setTimeout(() => {
       if (mine !== token) return;
       bar.style.transition = 'opacity .2s linear';
