@@ -13,9 +13,18 @@ import {
   type CompactGeometry, type CompactState,
 } from "./compact-layout.js";
 import type { LayoutSettings } from "./layout-settings.js";
+import { overlayFadeOutMs } from "./animation-settings.js";
 
 /** Housekeeping tick while the chrome is revealed (hide delay, forced-open conditions released). */
 export const COMPACT_TICK_MS = 100;
+/** Tick while the chrome is hidden: it only has to notice forced-open conditions (popup, no page), so it can be slow. */
+export const COMPACT_IDLE_TICK_MS = 250;
+
+/** Slide + fade of the revealed chrome (injected into the overlay document; the shell's own CSS stays untouched). */
+const OVERLAY_ANIMATION_CSS = [
+  "html.chrome-overlay #chrome{transition:width var(--mb-dur-slow,320ms) var(--mb-ease,ease),transform var(--mb-dur,180ms) var(--mb-ease,ease),opacity var(--mb-dur,180ms) var(--mb-ease,ease)}",
+  "html.chrome-overlay.mb-compact-hidden #chrome{opacity:0;transform:var(--mb-compact-from,translateY(-100%));transition:width var(--mb-dur-slow,320ms) var(--mb-ease,ease),transform var(--mb-dur-fast,120ms) var(--mb-ease-in,ease),opacity var(--mb-dur-fast,120ms) var(--mb-ease-in,ease)}",
+].join("");
 
 export type CompactDeps = {
   getMainWindow: () => BrowserWindow | null;
@@ -79,6 +88,10 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
   let ready = false;
   let state: CompactState = INITIAL_COMPACT_STATE;
   let timer: NodeJS.Timeout | null = null;
+  let timerMs = 0;
+  /** True while the chrome fades out: the view stays visible with its bounds until the fade is over. */
+  let hiding = false;
+  let hideToken = 0;
   let addressFocused = false;
   let tabDragging = false;
   let pointerInside = false;
@@ -106,7 +119,7 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
     const geo = geometry();
     if (!geo) return;
     if (alive()) {
-      if (!state.revealed) {
+      if (!state.revealed && !hiding) {
         view!.setBounds({ x: 0, y: 0, width: 0, height: 0 });
       } else {
         const rect = chromeOverlayRect(geo);
@@ -132,27 +145,64 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
     if (alive() && state.revealed) deps.raiseView(view!);
   };
 
+  /** Slides the chrome in (hidden = false) or out of the overlay document (towards the window edge it belongs to). */
+  const animateOverlay = (hidden: boolean): void => {
+    if (!alive() || !ready) return;
+    const geo = geometry();
+    const from = geo?.kind === "vertical" ? `translateX(${geo.side === "right" ? "100%" : "-100%"})` : "translateY(-100%)";
+    // Showing: re-assert the hidden look and flush it first, so the change to the shown look always transitions.
+    const toggle = hidden
+      ? "r.classList.add('mb-compact-hidden')"
+      : "r.classList.add('mb-compact-hidden'); void r.offsetWidth; r.classList.remove('mb-compact-hidden')";
+    view!.webContents.executeJavaScript(
+      `(() => { const r = document.documentElement; r.style.setProperty('--mb-compact-from', ${JSON.stringify(from)}); ${toggle}; })()`,
+      true,
+    ).catch(() => undefined);
+  };
+
   const show = (): void => {
     if (!alive()) return;
+    hideToken += 1; // cancels the end of a fade-out that is still running
+    hiding = false;
     applyBounds();
     raiseAll();
     view!.setVisible(true);
+    animateOverlay(false);
     setImmediate(() => { if (alive()) view!.webContents.invalidate(); });
   };
 
   const hide = (): void => {
     if (!alive()) return;
     const contents = view!.webContents;
-    view!.setVisible(false);
     // The focused address field is gone from view: keyboard focus goes back to the page.
     if (contents.isFocused() && !addressFocused) deps.restoreFocus();
+    const token = ++hideToken;
+    const fadeMs = ready ? overlayFadeOutMs() : 0;
+    const finish = (): void => {
+      hiding = false;
+      if (!alive()) return;
+      view!.setVisible(false);
+      applyBounds();
+      raiseAll();
+    };
+    if (fadeMs <= 0) {
+      hiding = false;
+      animateOverlay(true);
+      finish();
+      return;
+    }
+    // Fade out first, then take the view off the screen (a reveal in the meantime bumps the token).
+    hiding = true;
+    animateOverlay(true);
     applyBounds();
     raiseAll();
+    setTimeout(() => { if (token === hideToken && !state.revealed) finish(); }, fadeMs);
   };
 
   const setRevealed = (next: CompactState, viaStrip: boolean): void => {
     const wasRevealed = state.revealed;
     state = next;
+    if (timer && next.revealed !== wasRevealed) startTimer();
     if (next.revealed && !wasRevealed) {
       pointerInside = viaStrip; // revealed from the edge strip: the pointer is on the chrome's edge
       pointerConfirmed = false;
@@ -184,9 +234,16 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
     setRevealed(stepCompact(state, { hot: hotNow, inside: pointerInside, keepOpen: keepOpen(now), now }), hotNow);
   };
 
+  /**
+   * Fast tick while the chrome is revealed (hide delay) or the pointer is polled; a slow one otherwise, which only has to
+   * notice forced-open conditions (a popup, no page) since nothing notifies the runtime about those.
+   */
   const startTimer = (): void => {
-    if (timer) return;
-    timer = setInterval(() => step(false), COMPACT_TICK_MS);
+    const wanted = state.revealed || deps.getCursor ? COMPACT_TICK_MS : COMPACT_IDLE_TICK_MS;
+    if (timer && timerMs === wanted) return;
+    if (timer) clearInterval(timer);
+    timerMs = wanted;
+    timer = setInterval(() => step(false), wanted);
   };
   const stopTimer = (): void => {
     if (!timer) return;
@@ -219,7 +276,12 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
     });
     win.contentView.addChildView(created);
     created.webContents.loadFile(deps.htmlPath, { query: { chrome: "overlay" } }).then(() => {
-      if (view === created) ready = true;
+      if (view !== created) return;
+      ready = true;
+      void created.webContents.insertCSS(OVERLAY_ANIMATION_CSS).catch(() => undefined);
+      // Hidden look until the first reveal slides it in (it may already be revealed when the load finishes).
+      if (state.revealed) animateOverlay(false);
+      else animateOverlay(true);
     }).catch(() => undefined);
 
     const hot = new WebContentsView({
@@ -241,6 +303,8 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
   const destroy = (): void => {
     const current = view;
     const currentStrip = strip;
+    hideToken += 1;
+    hiding = false;
     view = null;
     strip = null;
     ready = false;
