@@ -38,6 +38,7 @@ import { normalizeExperimentalSettings, mergeExperimentalSettings, type Experime
 import { getActiveHardLimitMb, getSystemInfo, isSystemdRunAvailable, limitOwnScopeIfNeeded, relaunchUnderMemoryScope, ResourceLimiter, type TabSnapshot } from "./resource-limiter-runtime.js";
 import { shouldRelaunchUnderScope } from "./resource-limiter.js";
 import { createCompactChrome, type CompactChrome } from "./compact-runtime.js";
+import { NOISE_BACKGROUND } from "./noise-css.js";
 import { createSplitFrame, type SplitFrame, type SplitFrameState } from "./split-frame.js";
 import { computeSplitLayout, ratioFromPointer, type Rect as SplitRect, type SplitSide } from "./split-layout.js";
 import { createSplitRegistry, type SplitGroup } from "./split-state.js";
@@ -316,7 +317,6 @@ let popupView: WebContentsView | null = null;
 let findView: WebContentsView | null = null;
 let findVisible = false;
 let findViewReady: Promise<boolean> | null = null;
-let findBarLastQuery = "";
 let paletteView: WebContentsView | null = null;
 let paletteVisible = false;
 let paletteViewHeight = 240;
@@ -1076,9 +1076,6 @@ const applyThemeEverywhere = (): void => {
   applyStartPageBackgroundColor();
   void saveStartPageBackgroundColor().catch(() => undefined);
   for (const contents of themedContents) pushThemeTo(contents);
-  for (const view of [findView, paletteView, notesView]) {
-    if (view && !view.webContents.isDestroyed()) view.setBackgroundColor(tokens.bg);
-  }
   for (const tab of tabs.values()) {
     if (!tab.view || tab.view.webContents.isDestroyed()) continue;
     try { tab.view.setBackgroundColor(tabCanvasColorFor(tab.view.webContents.getURL())); } catch { /* view may be closing */ }
@@ -1132,7 +1129,7 @@ const renderStartPageHtml = (): string => {
     :root { ${LEGACY_ALIAS_CSS} ${INTERACTION_VARS_CSS} --sp-bg:var(--mb-bg); --sp-text:var(--mb-fg); --sp-box-bg:var(--mb-surface); --sp-box-text:var(--mb-fg); --sp-field-bg:var(--mb-bg); font-family: ui-monospace, "Cascadia Mono", "Courier New", monospace; }
     * { box-sizing: border-box; }
     body { min-height:100vh; margin:0; overflow:hidden; background:var(--sp-bg); color:var(--sp-text); cursor:crosshair; }
-    body::after { content:""; position:fixed; inset:0; z-index:5; pointer-events:none; opacity:.035; background:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+    body::after { content:""; position:fixed; inset:0; z-index:5; pointer-events:none; opacity:.035; background:${NOISE_BACKGROUND}; }
     main { min-height:100vh; display:grid; grid-template-columns:minmax(330px,.82fr) minmax(520px,1.18fr); }
     .brand-panel { position:relative; padding:clamp(38px,5vw,76px); border-right:3px solid var(--sp-text); display:flex; flex-direction:column; justify-content:center; overflow:hidden; }
     .version { position:absolute; left:clamp(38px,5vw,76px); bottom:22px; color:var(--mb-muted); font-size:12px; letter-spacing:.08em; line-height:1.2; }
@@ -1504,10 +1501,10 @@ const broadcastTabsState = (): void => {
       ...payload,
       tabs: payload.tabs.map((tab) => ({ ...tab, favicon: null })),
     };
-    if (findView && !findView.webContents.isDestroyed()) {
+    if (findVisible && findView && !findView.webContents.isDestroyed()) {
       findView.webContents.send("tabs:state", lightPayload);
     }
-    if (paletteView && !paletteView.webContents.isDestroyed()) {
+    if (paletteVisible && paletteView && !paletteView.webContents.isDestroyed()) {
       paletteView.webContents.send("tabs:state", lightPayload);
     }
     // The Settings tab lists spaces (names, icons, counts): keep it live without polling.
@@ -2570,7 +2567,7 @@ const renderStatsPageHtml = (): string => {
         inset: 0;
         pointer-events: none;
         opacity: .03;
-        background: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+        background: ${NOISE_BACKGROUND};
       }
 
       header {
@@ -3214,7 +3211,7 @@ const renderHistoryPageHtml = (entries: HistoryEntry[]): string => {
         inset: 0;
         pointer-events: none;
         opacity: .03;
-        background: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+        background: ${NOISE_BACKGROUND};
       }
 
       header {
@@ -3890,7 +3887,7 @@ const INTERNAL_WINDOW_STYLES = `
   :root { ${LEGACY_ALIAS_CSS} font-family:ui-monospace,"Cascadia Mono","Courier New",monospace; }
   * { box-sizing: border-box; }
   body { min-height:100vh; margin:0; background:var(--white); color:var(--black); }
-  body::after { content:""; position:fixed; inset:0; z-index:20; pointer-events:none; opacity:.03; background:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+  body::after { content:""; position:fixed; inset:0; z-index:20; pointer-events:none; opacity:.03; background:${NOISE_BACKGROUND}; }
   header { position:sticky; top:0; z-index:2; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:15px 18px; border-bottom:3px solid var(--black); background:var(--black); color:var(--white); }
   h1 { margin:0; font-size:14px; letter-spacing:.12em; text-transform:uppercase; }
   button, input { font: inherit; }
@@ -4189,7 +4186,7 @@ const renderSettingsPageHtml = (): string => {
 <title>${copy.title}</title><style>${INTERNAL_WINDOW_STYLES}
   :root { ${LEGACY_ALIAS_CSS} font-family:ui-monospace,"Cascadia Mono","Courier New",monospace; }
   body { min-height:100vh; background:var(--white); color:var(--black); }
-  body::after { content:""; position:fixed; inset:0; pointer-events:none; opacity:.03; background:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+  body::after { content:""; position:fixed; inset:0; pointer-events:none; opacity:.03; background:${NOISE_BACKGROUND}; }
   header { padding:15px 18px; border-bottom:2px solid var(--black); }
   /* Same page header as About / History / Downloads: 13px bold, tracked capitals. */
   header h1 { font-size:13px; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
@@ -5438,7 +5435,7 @@ const POPUP_MENU_STYLES = `
   .popup { width:100%; height:100%; overflow:auto; scrollbar-width:thin; border:3px solid var(--black); border-radius:0; background:var(--white); box-shadow:5px 5px 0 var(--accent); }
   .nav-popup { height:auto; max-height:calc(100vh - 16px); overflow:hidden; }
   .nav-popup.height-limited { overflow:auto; }
-  .popup::after { content:""; position:fixed; inset:7px 9px 9px 7px; pointer-events:none; opacity:.025; background:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+  .popup::after { content:""; position:fixed; inset:7px 9px 9px 7px; pointer-events:none; opacity:.025; background:${NOISE_BACKGROUND}; }
   a,summary { position:relative; z-index:1; color:var(--black); text-decoration:none; }
   .menu-item,summary { min-height:44px; padding:0 14px; display:flex; align-items:center; gap:10px; border:0; border-bottom:1px solid var(--black); background:var(--white); font-size:12px; font-weight:700; letter-spacing:.04em; cursor:pointer; user-select:none; }
   /* Same interaction language as the toolbar: quiet hover fill, stronger pressed fill, accent outline for keyboard focus. */
@@ -5565,6 +5562,8 @@ interface ActivePopup {
   // a menu in the same moment it was shown.
   shown: boolean;
   shownAt: number;
+  /** Whether the page already has the height-limited class (the page is fresh for every popup, so it starts as false). */
+  heightLimited?: boolean;
   // Where focus returns when the popup closes by Escape or a chosen action
   // (default: the active tab).
   restoreFocusTo?: () => WebContents | null;
@@ -5602,6 +5601,43 @@ const retireOverlayView = (view: WebContentsView, remove: () => void): void => {
   if (fadeMs <= 0 || view.webContents.isDestroyed()) { remove(); return; }
   view.webContents.executeJavaScript(OVERLAY_EXIT_SCRIPT, true).catch(() => undefined);
   setTimeout(remove, fadeMs);
+};
+
+// Find, palette and notes views are built once and kept: closing only hides them (setVisible(false) + zero bounds, like the
+// menu popup), because a WebContentsView that was removed and added again can stay composited-hidden. The view stays
+// attached, transparent (the page draws its own opaque panel) and its page state is reset by the mb:overlay-open event.
+const keptOverlayHideTokens = new WeakMap<WebContentsView, number>();
+/** Runs in the page when a kept overlay is shown: restart the entrance animation and let the page reset its state. */
+const OVERLAY_OPEN_SCRIPT = `(() => {
+  const body = document.body;
+  body.classList.remove('mb-out', 'mb-in');
+  void body.offsetWidth;
+  body.classList.add('mb-in');
+  window.dispatchEvent(new Event('mb:overlay-open'));
+})()`;
+
+const revealKeptOverlayView = (view: WebContentsView): void => {
+  keptOverlayHideTokens.set(view, (keptOverlayHideTokens.get(view) ?? 0) + 1);
+  view.setVisible(true);
+  attachViewOnTop(view);
+};
+
+const hideKeptOverlayView = (view: WebContentsView): void => {
+  const token = (keptOverlayHideTokens.get(view) ?? 0) + 1;
+  keptOverlayHideTokens.set(view, token);
+  retireOverlayView(view, () => {
+    // Shown again meanwhile (token bumped) or destroyed: nothing to hide.
+    if (keptOverlayHideTokens.get(view) !== token || view.webContents.isDestroyed()) return;
+    view.setVisible(false);
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    shellOverlay.removeView(view);
+  });
+};
+
+/** A kept overlay whose renderer died is dropped, so the next open builds a fresh one. */
+const discardKeptOverlayView = (view: WebContentsView): void => {
+  detachView(view);
+  if (!view.webContents.isDestroyed()) view.webContents.close();
 };
 const closePopup = (restoreFocus = false, animate = true): void => {
   const active = activePopup;
@@ -5729,11 +5765,15 @@ const ensurePopupView = (): WebContentsView | null => {
         const heightLimited = resized.heightLimited;
         active.bounds = resized.bounds;
         view.setBounds(active.bounds);
-        void contents.executeJavaScript(
-          // Without the limit the popup has no scrollbar: drop a scroll offset left from an opened submenu.
-          `{ const popup = document.querySelector('.nav-popup'); if (popup) { popup.classList.toggle('height-limited', ${heightLimited}); if (!${heightLimited}) popup.scrollTop = 0; } }`,
-          true,
-        ).catch(() => undefined);
+        // Only touch the page when the limit flips (the common case is a menu that fits and never had the class).
+        if (heightLimited !== (active.heightLimited ?? false)) {
+          active.heightLimited = heightLimited;
+          void contents.executeJavaScript(
+            // Without the limit the popup has no scrollbar: drop a scroll offset left from an opened submenu.
+            `{ const popup = document.querySelector('.nav-popup'); if (popup) { popup.classList.toggle('height-limited', ${heightLimited}); if (!${heightLimited}) popup.scrollTop = 0; } }`,
+            true,
+          ).catch(() => undefined);
+        }
       }
       return;
     }
@@ -6718,7 +6758,7 @@ const clearActiveFindHighlights = async (): Promise<boolean> => {
 };
 
 const positionFindView = (): void => {
-  if (!mainWindow || mainWindow.isDestroyed() || !findView || findView.webContents.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !findVisible || !findView || findView.webContents.isDestroyed()) return;
   const [contentWidth, contentHeight] = mainWindow.getContentSize();
   const margin = 12;
   // Anchored to the active pane (the whole page area when the view is not split).
@@ -6737,44 +6777,18 @@ const hideFindWindow = async (): Promise<void> => {
   findVisible = false;
   positionHudViews();
   const view = findView;
-  // Release the slot immediately: a Ctrl+F pressed while the asynchronous
-  // cleanup below runs must build a fresh bar instead of finding the old,
-  // already hidden one and silently doing nothing.
-  findView = null;
-  findViewReady = null;
-  let findViewRemoved: Promise<void> = Promise.resolve();
-  if (view) {
-    findViewRemoved = new Promise<void>((resolve) => retireOverlayView(view, () => { detachView(view); resolve(); }));
-  }
-  const queryPromise = view && !view.webContents.isDestroyed()
-    ? view.webContents.executeJavaScript(`document.getElementById('find-input')?.value ?? ""`, true).catch(() => null)
-    : Promise.resolve(null);
+  // The bar is only hidden (its query stays in the input and comes back on the next Ctrl+F).
+  if (view && !view.webContents.isDestroyed()) hideKeptOverlayView(view);
   await clearActiveFindHighlights();
   // A new bar may have been opened meanwhile; do not steal its focus.
   if (!findVisible) focusActiveTabView();
-  if (view && !view.webContents.isDestroyed()) {
-    // Stash the query so a recreated find bar can restore it, then destroy:
-    // a re-attached WebContentsView can stay composited-hidden (Electron bug
-    // family around removeChildView + addChildView), so overlays are never
-    // re-attached — they are recreated on the next show.
-    try {
-      const query = await queryPromise;
-      if (typeof query === "string") {
-        findBarLastQuery = query;
-      }
-    } catch {
-      // View may already be gone.
-    }
-    await findViewRemoved;
-    if (!view.webContents.isDestroyed()) {
-      view.webContents.close();
-    }
-  }
 };
 
 const focusFindBar = (): void => {
   void (async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Only the call that opens the bar replays the entrance animation and resets its page state.
+    let opening = false;
     if (!findView || findView.webContents.isDestroyed()) {
       const view = new WebContentsView({
         webPreferences: {
@@ -6785,7 +6799,8 @@ const focusFindBar = (): void => {
         },
       });
       findView = view;
-      view.setBackgroundColor(getThemeTokens().bg);
+      // Transparent: the page draws its own opaque panel, so the CSS entrance animation and shadow are not cut off.
+      view.setBackgroundColor("#00000000");
       trackThemedContents(view.webContents);
       view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       view.webContents.on("before-input-event", (event, input) => {
@@ -6796,9 +6811,18 @@ const focusFindBar = (): void => {
         }
         handleBeforeInputEvent(event, input);
       });
+      view.webContents.once("render-process-gone", () => {
+        if (findView === view) {
+          findView = null;
+          findViewReady = null;
+          findVisible = false;
+        }
+        discardKeptOverlayView(view);
+      });
       // Claim visibility synchronously and let repeated Ctrl+F presses wait
       // for this load instead of attaching a half-loaded view.
       findVisible = true;
+      opening = true;
       const ready = (async (): Promise<boolean> => {
         try {
           await view.webContents.loadFile(path.join(__dirname, "../renderer/find.html"));
@@ -6814,6 +6838,10 @@ const focusFindBar = (): void => {
         return true;
       })();
       findViewReady = ready;
+    } else if (!findVisible) {
+      // Kept from an earlier use: show it again.
+      findVisible = true;
+      opening = true;
     }
     if (findViewReady && !(await findViewReady)) return;
     if (!findView || findView.webContents.isDestroyed() || !findVisible) {
@@ -6822,17 +6850,12 @@ const focusFindBar = (): void => {
     const view = findView;
     positionFindView();
     positionHudViews();
-    attachViewOnTop(view);
+    revealKeptOverlayView(view);
     focusMainWindowForOverlay();
     view.webContents.focus();
-    await view.webContents.executeJavaScript(`(() => {
-      document.body.classList.add('mb-in');
-      const input = document.getElementById('find-input');
-      if (input && !input.value && ${JSON.stringify(findBarLastQuery)}) input.value = ${JSON.stringify(findBarLastQuery)};
-      input?.focus();
-      input?.select();
-      if (input?.value) input.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`).catch(() => undefined);
+    await view.webContents.executeJavaScript(opening
+      ? OVERLAY_OPEN_SCRIPT
+      : `(() => { const input = document.getElementById('find-input'); input?.focus(); input?.select(); })()`).catch(() => undefined);
   })();
 };
 
@@ -7140,7 +7163,7 @@ type PaletteItem = {
 };
 
 const positionPaletteView = (): void => {
-  if (!mainWindow || mainWindow.isDestroyed() || !paletteView || paletteView.webContents.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !paletteVisible || !paletteView || paletteView.webContents.isDestroyed()) return;
   const [contentWidth, contentHeight] = mainWindow.getContentSize();
   const margin = 16;
   const areaWidth = contentWidth - viewportLeft - viewportRight;
@@ -7158,27 +7181,18 @@ const positionPaletteView = (): void => {
 const hidePalette = (): void => {
   paletteVisible = false;
   const view = paletteView;
-  if (view) {
-    // Release the slot at once so a quick re-open builds a fresh palette; the old one fades out first.
-    paletteView = null;
-    retireOverlayView(view, () => {
-      detachView(view);
-      // A re-attached WebContentsView can stay composited-hidden (Electron bug
-      // family around removeChildView + addChildView), so overlays are never
-      // re-attached — they are destroyed here and recreated on the next show.
-      if (!view.webContents.isDestroyed()) {
-        view.webContents.close();
-      }
-    });
-  }
+  // Only hidden: the view is reused by the next Ctrl+K (its page resets itself on mb:overlay-open).
+  if (view && !view.webContents.isDestroyed()) hideKeptOverlayView(view);
   focusActiveTabView();
 };
 
 const focusPalette = (): void => {
   void (async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Only the call that opens the palette replays the entrance animation and resets its page state.
+    let opening = false;
     if (!paletteView || paletteView.webContents.isDestroyed()) {
-      paletteView = new WebContentsView({
+      const view = new WebContentsView({
         webPreferences: {
           preload: path.join(__dirname, "preload.js"),
           contextIsolation: true,
@@ -7186,10 +7200,12 @@ const focusPalette = (): void => {
           sandbox: true,
         },
       });
-      paletteView.setBackgroundColor(getThemeTokens().bg);
-      trackThemedContents(paletteView.webContents);
-      paletteView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      paletteView.webContents.on("before-input-event", (event, input) => {
+      paletteView = view;
+      // Transparent: the page draws its own opaque panel and offset shadow, and its CSS entrance animation stays visible.
+      view.setBackgroundColor("#00000000");
+      trackThemedContents(view.webContents);
+      view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      view.webContents.on("before-input-event", (event, input) => {
         if (input.type !== "keyDown" && input.type !== "rawKeyDown") return;
         if ((input.key || "").toLowerCase() === "escape") {
           event.preventDefault();
@@ -7200,32 +7216,46 @@ const focusPalette = (): void => {
         // shortcuts (Ctrl+T/W/F/R, …) keep working while the palette has focus.
         handleBeforeInputEvent(event, input);
       });
+      view.webContents.once("render-process-gone", () => {
+        if (paletteView === view) {
+          paletteView = null;
+          paletteVisible = false;
+        }
+        discardKeptOverlayView(view);
+      });
       // Claim visibility synchronously so a quickly repeated Ctrl+K closes
       // instead of reopening after the async load completes.
       paletteVisible = true;
+      opening = true;
       markOverlayOpening();
       try {
-        await paletteView.webContents.loadFile(path.join(__dirname, "../renderer/palette.html"));
+        await view.webContents.loadFile(path.join(__dirname, "../renderer/palette.html"));
       } catch (error) {
-        paletteVisible = false;
+        if (paletteView === view) {
+          paletteVisible = false;
+          paletteView = null;
+        }
         console.error("Failed to load palette view:", error);
         return;
       }
-      paletteView.webContents.on("will-navigate", (event) => event.preventDefault());
+      view.webContents.on("will-navigate", (event) => event.preventDefault());
+    } else if (!paletteVisible) {
+      // Kept from an earlier use: show it again.
+      paletteVisible = true;
+      opening = true;
+      markOverlayOpening();
     }
     if (!paletteView || paletteView.webContents.isDestroyed() || !paletteVisible) {
       return;
     }
+    const view = paletteView;
     positionPaletteView();
-    attachViewOnTop(paletteView);
+    revealKeptOverlayView(view);
     focusMainWindowForOverlay();
-    paletteView.webContents.focus();
-    await paletteView.webContents.executeJavaScript(`(() => {
-      document.body.classList.add('mb-in');
-      const input = document.getElementById('palette-input');
-      input?.focus();
-      input?.select();
-    })()`).catch(() => undefined);
+    view.webContents.focus();
+    await view.webContents.executeJavaScript(opening
+      ? OVERLAY_OPEN_SCRIPT
+      : `(() => { const input = document.getElementById('palette-input'); input?.focus(); input?.select(); })()`).catch(() => undefined);
   })();
 };
 
@@ -7437,7 +7467,7 @@ const executePaletteCommand = async (id: string): Promise<void> => {
 
 // ── Side notes overlay ──────────────────────────────────────────────────────
 const positionNotesView = (): void => {
-  if (!mainWindow || mainWindow.isDestroyed() || !notesView || notesView.webContents.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !notesVisible || !notesView || notesView.webContents.isDestroyed()) return;
   const [contentWidth, contentHeight] = mainWindow.getContentSize();
   const width = Math.min(NOTES_WIDTH, Math.max(240, contentWidth - viewportLeft - viewportRight - 40 - NOTES_SCROLLBAR_INSET));
   const height = Math.max(120, contentHeight - viewportTop);
@@ -7484,12 +7514,10 @@ const loadNotesContent = async (): Promise<void> => {
 const hideNotesView = (): void => {
   notesVisible = false;
   const view = notesView;
-  // Release the slot at once so a quick re-open builds a fresh view; this one fades out below.
-  if (view) notesView = null;
   focusActiveTabView();
   if (view && !view.webContents.isDestroyed()) {
-    // Flush the editor content before destroying the view so nothing typed
-    // inside the debounce window is lost.
+    // Flush the editor content so nothing typed inside the debounce window is lost; the view itself is only hidden
+    // (reused by the next show, its page resets itself on mb:overlay-open).
     void view.webContents
       .executeJavaScript(`document.getElementById('notes-editor')?.value ?? ""`, true)
       .then(async (value) => {
@@ -7497,25 +7525,18 @@ const hideNotesView = (): void => {
           await saveNotesContent(value);
         }
       })
-      .catch(() => undefined)
-      .finally(() => {
-        // Overlays are never re-attached after detaching (WebContentsView can
-        // stay composited-hidden), so destroy and recreate on the next show.
-        retireOverlayView(view, () => {
-          detachView(view);
-          if (!view.webContents.isDestroyed()) view.webContents.close();
-        });
-      });
-  } else if (view) {
-    detachView(view);
+      .catch(() => undefined);
+    hideKeptOverlayView(view);
   }
 };
 
 const showNotesView = (): void => {
   void (async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Only the call that opens the notes replays the entrance animation and resets the page state.
+    let opening = false;
     if (!notesView || notesView.webContents.isDestroyed()) {
-      notesView = new WebContentsView({
+      const view = new WebContentsView({
         webPreferences: {
           preload: path.join(__dirname, "preload.js"),
           contextIsolation: true,
@@ -7523,10 +7544,12 @@ const showNotesView = (): void => {
           sandbox: true,
         },
       });
-      notesView.setBackgroundColor(getThemeTokens().bg);
-      trackThemedContents(notesView.webContents);
-      notesView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      notesView.webContents.on("before-input-event", (event, input) => {
+      notesView = view;
+      // Transparent: the page draws its own opaque panel, so its CSS entrance animation stays visible.
+      view.setBackgroundColor("#00000000");
+      trackThemedContents(view.webContents);
+      view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      view.webContents.on("before-input-event", (event, input) => {
         if (input.type !== "keyDown" && input.type !== "rawKeyDown") return;
         if ((input.key || "").toLowerCase() === "escape") {
           event.preventDefault();
@@ -7537,31 +7560,47 @@ const showNotesView = (): void => {
         // while the notes editor has keyboard focus.
         handleBeforeInputEvent(event, input);
       });
+      view.webContents.once("render-process-gone", () => {
+        if (notesView === view) {
+          notesView = null;
+          notesVisible = false;
+        }
+        discardKeptOverlayView(view);
+      });
       // Claim visibility synchronously so a quickly repeated toggle closes
       // instead of reopening after the async load completes.
       notesVisible = true;
+      opening = true;
       markOverlayOpening();
       try {
-        await notesView.webContents.loadFile(path.join(__dirname, "../renderer/notes.html"));
+        await view.webContents.loadFile(path.join(__dirname, "../renderer/notes.html"));
       } catch (error) {
-        notesVisible = false;
+        if (notesView === view) {
+          notesVisible = false;
+          notesView = null;
+        }
         console.error("Failed to load notes view:", error);
         return;
       }
-      notesView.webContents.on("will-navigate", (event) => event.preventDefault());
+      view.webContents.on("will-navigate", (event) => event.preventDefault());
+    } else if (!notesVisible) {
+      // Kept from an earlier use: show it again.
+      notesVisible = true;
+      opening = true;
+      markOverlayOpening();
     }
     if (!notesView || notesView.webContents.isDestroyed() || !notesVisible) {
       notesVisible = false;
       return;
     }
+    const view = notesView;
     positionNotesView();
-    attachViewOnTop(notesView);
+    revealKeptOverlayView(view);
     focusMainWindowForOverlay();
-    notesView.webContents.focus();
-    void notesView.webContents.executeJavaScript(`(() => {
-      document.body.classList.add('mb-in');
-      document.getElementById('notes-editor')?.focus();
-    })()`).catch(() => undefined);
+    view.webContents.focus();
+    void view.webContents.executeJavaScript(opening
+      ? OVERLAY_OPEN_SCRIPT
+      : `document.getElementById('notes-editor')?.focus()`).catch(() => undefined);
   })();
 };
 
@@ -8330,6 +8369,8 @@ const ensureSplitFrame = (): SplitFrame | null => {
 };
 
 let splitDropMode = false;
+/** Last state sent to the split frame: an identical repeat (setActiveTab and its deferred reveal) is skipped while the frame is shown. */
+let lastSplitFrameKey = "";
 
 /** Positions/paints the frame for the current situation: split panes, tab-drop zones, or nothing. */
 const syncSplitFrame = (area: SplitRect | null, split: ActiveSplit | null): void => {
@@ -8337,11 +8378,13 @@ const syncSplitFrame = (area: SplitRect | null, split: ActiveSplit | null): void
   if (split) applyPreviewEmulation(split);
   if (!area) return;
   if (splitDropMode) {
+    lastSplitFrameKey = "";
     ensureSplitFrame()?.show(area, { mode: "drop", width: area.width, height: area.height, labels: getSplitLabels() }, true);
     compactChrome?.raise();
     return;
   }
   if (!split) {
+    lastSplitFrameKey = "";
     splitFrame?.hide();
     return;
   }
@@ -8357,6 +8400,9 @@ const syncSplitFrame = (area: SplitRect | null, split: ActiveSplit | null): void
     dragging: splitDividerDragging,
     labels: getSplitLabels(),
   };
+  const key = JSON.stringify([area, state]);
+  if (key === lastSplitFrameKey && splitFrame?.isVisible()) return;
+  lastSplitFrameKey = key;
   ensureSplitFrame()?.show(area, state, false);
 };
 

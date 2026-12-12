@@ -240,6 +240,18 @@ window.browserApi.onTabsState(() => {
   void refetchItems();
 });
 
+// The view is kept between uses: the main process dispatches this when the palette is shown again.
+window.addEventListener("mb:overlay-open", () => {
+  input.value = "";
+  lastPointer = { x: -1, y: -1 };
+  selectedIndex = 0;
+  filteredItems = filterItems("");
+  render();
+  input.focus();
+  input.select();
+  void refetchItems();
+});
+
 void (async () => {
   applyLanguage(await window.browserApi.getLanguage());
   await refetchItems();

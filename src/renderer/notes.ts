@@ -214,6 +214,19 @@ window.addEventListener("keydown", (event) => {
 
 window.browserApi.onLanguageChanged(applyLanguage);
 
+// The view is kept between uses: the main process dispatches this when the notes are shown again.
+window.addEventListener("mb:overlay-open", () => {
+  setPreviewMode(false);
+  editor.focus();
+  // Unsaved edits (typing or a pending debounce) are never overwritten with the stored text.
+  if (dirty || saveTimer !== null) return;
+  void window.browserApi.getNotes().then((value) => {
+    if (dirty || saveTimer !== null) return;
+    editor.value = value;
+    statusLabel.textContent = translations[language].statusEmpty;
+  });
+});
+
 void (async () => {
   const [value, initialLanguage] = await Promise.all([
     window.browserApi.getNotes(),

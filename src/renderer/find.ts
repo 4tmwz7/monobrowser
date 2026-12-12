@@ -106,5 +106,15 @@ window.browserApi.onTabsState((payload) => {
   lastActiveTabId = payload.activeTabId;
 });
 
+// The view is kept between uses: the main process dispatches this when the bar is shown again.
+// The query stays; counters reset and the search runs again (highlights were cleared on close).
+window.addEventListener("mb:overlay-open", () => {
+  requestVersion += 1;
+  updateResult(0, 0);
+  input.focus();
+  input.select();
+  if (input.value) void runFind(false);
+});
+
 void window.browserApi.getLanguage().then(applyLanguage);
 input.focus();

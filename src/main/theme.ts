@@ -237,10 +237,15 @@ export const injectThemeIntoHtml = (html: string, tokens: ThemeTokens): string =
 const THEME_SWAP_CSS = ".mb-theme-swap,.mb-theme-swap *,.mb-theme-swap *::before,.mb-theme-swap *::after{transition:none!important}";
 
 /** Script (for webContents.executeJavaScript) that updates or creates the theme style element in a live page. */
-export const themeApplyScript = (tokens: ThemeTokens): string =>
+export const themeApplyScript = (tokens: ThemeTokens): string => {
+  const css = JSON.stringify(themeCss(tokens));
+  const swap = JSON.stringify(THEME_SWAP_CSS);
   // Transitions are suspended while the tokens swap: a background tab does not tick transitions, so the
   // body would otherwise keep the old color (dark header over a light body) until the tab is shown again.
-  `(()=>{const r=document.documentElement;let s=document.getElementById(${JSON.stringify(THEME_STYLE_ID)});if(!s){s=document.createElement('style');s.id=${JSON.stringify(THEME_STYLE_ID)};(document.head||r).prepend(s)}r.classList.add('mb-theme-swap');s.textContent=${JSON.stringify(themeCss(tokens) + THEME_SWAP_CSS)};r.classList.toggle('mb-no-anim',${!areAnimationsEffective()});void r.offsetWidth;setTimeout(()=>r.classList.remove('mb-theme-swap'),80)})()`;
+  // A page that already carries exactly this theme (our data: pages embed it, the first dom-ready pushes it again)
+  // is left alone: no style rewrite, no forced reflow, no timer.
+  return `(()=>{const r=document.documentElement,css=${css},swap=${swap};let s=document.getElementById(${JSON.stringify(THEME_STYLE_ID)});r.classList.toggle('mb-no-anim',${!areAnimationsEffective()});if(s&&(s.textContent===css||s.textContent===css+swap))return;if(!s){s=document.createElement('style');s.id=${JSON.stringify(THEME_STYLE_ID)};(document.head||r).prepend(s)}r.classList.add('mb-theme-swap');s.textContent=css+swap;void r.offsetWidth;setTimeout(()=>r.classList.remove('mb-theme-swap'),80)})()`;
+};
 
 /** Aliases for the old --black/--white/--grey/--accent variables used by the internal pages. */
 export const LEGACY_ALIAS_CSS = "--black:var(--mb-fg,#0a0a0a);--white:var(--mb-bg,#f0efe9);--grey:var(--mb-muted,#5c5b57);--accent:var(--mb-accent,#9c9b95);--on-accent:var(--mb-on-accent,#0a0a0a);--surface:var(--mb-surface,#e4e3dc);--surface-2:var(--mb-surface-2,#d8d7d1);--danger:var(--mb-danger,#8b2931);--line:var(--mb-border,#b3b2ab);";
