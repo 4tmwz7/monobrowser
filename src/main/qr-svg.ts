@@ -1,7 +1,7 @@
 // QR code as a plain rectangular SVG (black on white, 4-module quiet zone) through the MIT-licensed
 // `qrcode-generator` package. Deterministic and self-contained: only <svg>, <title> and <rect> elements, no external
 // resources, so it can be inserted into the settings page under its strict CSP.
-import qrcode from "qrcode-generator";
+import type qrcodeGenerator from "qrcode-generator";
 
 const QUIET_ZONE = 4;
 
@@ -10,6 +10,8 @@ const escapeXml = (value: string): string =>
 
 /** Dark modules as a matrix (true = dark). Error correction level M, smallest version that fits. */
 export const qrMatrix = (text: string): boolean[][] => {
+  // Loaded on first use (pairing screen) instead of at startup.
+  const qrcode = require("qrcode-generator") as typeof qrcodeGenerator;
   const qr = qrcode(0, "M");
   qr.addData(text);
   qr.make();

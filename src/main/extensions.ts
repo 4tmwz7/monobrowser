@@ -529,6 +529,29 @@ const wipePrivateProfile = (): void => {
   }
 };
 
+/**
+ * Startup variant: the old profile is moved aside with one rename (so a private session created right after starts
+ * clean) and deleted in the background instead of blocking the window with a recursive rmSync.
+ */
+const wipePrivateProfileInBackground = (): void => {
+  const dir = privateExtensionsProfileDirFor(userData());
+  const parent = path.dirname(dir);
+  const prefix = `${path.basename(dir)}.trash-`;
+  let moved: string | null = `${dir}.trash-${Date.now()}`;
+  try {
+    fs.renameSync(dir, moved);
+  } catch {
+    moved = null; // nothing to wipe (or rename failed - the quit-time wipe still runs)
+  }
+  void (async () => {
+    // Also clean up leftovers from runs that ended before their background delete finished.
+    const names = await fs.promises.readdir(parent).catch(() => [] as string[]);
+    const targets = names.filter((name) => name.startsWith(prefix)).map((name) => path.join(parent, name));
+    if (moved && !targets.includes(moved)) targets.push(moved);
+    await Promise.all(targets.map((target) => fs.promises.rm(target, { recursive: true, force: true }).catch(() => undefined)));
+  })();
+};
+
 /** Called once when the private session is first created. Hosts the extensions allowed in private tabs. */
 export const attachPrivateSession = (target: Session): void => {
   if (!privateProfileWanted || instances.private || !started) return;
@@ -583,7 +606,7 @@ export const startExtensions = async (extensionsHost: ExtensionsHost): Promise<v
   host = extensionsHost;
   started = true;
   state = readState();
-  wipePrivateProfile();
+  wipePrivateProfileInBackground();
   app.once("will-quit", wipePrivateProfile);
 
   const entries = discover();
@@ -628,14 +651,21 @@ export const startExtensions = async (extensionsHost: ExtensionsHost): Promise<v
     console.error("[extensions] Chrome Web Store init failed:", error);
   }
 
-  for (const entry of entries) {
-    if (state.disabled.includes(entry.key)) continue;
-    await loadEntry(entry);
-  }
+  // Extensions load in parallel; loadEntry never throws (errors are kept per extension).
+  await Promise.all(entries.filter((entry) => !state.disabled.includes(entry.key)).map((entry) => loadEntry(entry)));
   refreshBlockerCache();
   host.onChanged();
-  void updateExtensions(session.defaultSession).catch((error) => console.error("[extensions] update check failed:", error));
+  // The Web Store's own auto-update check runs before our extensions are loaded, so check once more - but later,
+  // off the startup path (it hits the network and may reload updated extensions).
+  if (entries.length > 0) {
+    const timer = setTimeout(() => {
+      void updateExtensions(session.defaultSession).catch((error) => console.error("[extensions] update check failed:", error));
+    }, EXTENSION_UPDATE_DELAY_MS);
+    timer.unref?.();
+  }
 };
+
+const EXTENSION_UPDATE_DELAY_MS = 15_000;
 
 // ── Tab registration ─────────────────────────────────────────────────────────
 export const extensionsAddTab = (contents: WebContents, window: BrowserWindow): void => {

@@ -22,8 +22,8 @@ import { closeInWindowPopupFromOutside, closeInWindowPopup, setInWindowPopupList
 import { createOverlayTracker } from "./shell-overlay.js";
 import { extensionRunBlock, isExtensionId, type ExtensionToolbarInfo } from "./extension-toolbar.js";
 import { renderExtensionsPageHtml } from "./extensions-page.js";
-import { ElectronBlocker, fullLists } from "@ghostery/adblocker-electron";
-import { autoUpdater, CancellationToken } from "electron-updater";
+import type { ElectronBlocker } from "@ghostery/adblocker-electron";
+import type { AppUpdater, CancellationToken } from "electron-updater";
 import { exportBookmarksHtml, exportBookmarksJson, parseBookmarksImport } from "./bookmarks-io.js";
 import { HOST_PATTERNS, LOCAL_HOST_PATTERNS, buildViewSourceUrl, getErrorCode, hostInputToUrl, isAboutBlankUrl, isExtensionUrl, isFileUrl, isHttpUrl, isInternalSchemeInput, isViewSourceUrl, looksLikeHost, recoverEmbeddedUrl, shortUrlLabel } from "./url-utils.js";
 import { DEFAULT_LAYOUT_SETTINGS, mergeLayoutSettings, normalizeLayoutSettings, type LayoutSettings } from "./layout-settings.js";
@@ -81,6 +81,15 @@ import { fmt as handoffFmt, handoffCopy } from "./handoff-i18n.js";
 import { renderHandoffSettingsCard } from "./handoff-settings-card.js";
 import { escapeMenuHtml, renderDevicesSubmenu, renderRemoteTabsBody, renderSendRows } from "./handoff-menu.js";
 import { isShareableTab, mergeOrderIntoSlots } from "./handoff-tabs.js";
+
+// Ciężkie zależności ładujemy leniwie – nie są potrzebne do pokazania okna (setki require() mniej na starcie).
+type AdblockerModule = typeof import("@ghostery/adblocker-electron");
+type UpdaterModule = typeof import("electron-updater");
+let adblockerModule: AdblockerModule | null = null;
+let updaterModule: UpdaterModule | null = null;
+const loadAdblockerModule = (): AdblockerModule => (adblockerModule ??= require("@ghostery/adblocker-electron") as AdblockerModule);
+const loadUpdaterModule = (): UpdaterModule => (updaterModule ??= require("electron-updater") as UpdaterModule);
+const getAutoUpdater = (): AppUpdater => loadUpdaterModule().autoUpdater;
 
 type TabState = {
   id: number;
@@ -971,18 +980,6 @@ const updateSplashProgress = (percent: number, label: string): void => {
     .catch(() => undefined);
 };
 
-const destroySplashWindow = (): void => {
-  if (!splashWindow) {
-    return;
-  }
-
-  if (!splashWindow.isDestroyed()) {
-    splashWindow.close();
-  }
-
-  splashWindow = null;
-};
-
 const runBackgroundProbeIfStartPage = (contents: WebContents): void => {
   if (contents.isDestroyed()) {
     return;
@@ -1202,8 +1199,17 @@ const renderStartPageHtml = (): string => {
 </html>`;
 };
 
+// Ostatnio zbudowany adres strony startowej: przy niezmienionym HTML (język, wyszukiwarka, motyw)
+// nie kodujemy ~110 KB (z fontem w base64) od nowa przy każdym Ctrl+T.
+let lastStartPageHtml = "";
+let lastStartPageUrl = "";
 const getStartPageDataUrl = (): string => {
-  const url = `data:text/html;charset=utf-8,${encodeURIComponent(injectTheme(renderStartPageHtml()))}`;
+  const html = injectTheme(renderStartPageHtml());
+  if (html === lastStartPageHtml && startPageDataUrls.has(lastStartPageUrl)) return lastStartPageUrl;
+  const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+  lastStartPageHtml = html;
+  lastStartPageUrl = url;
+  startPageDataUrls.delete(url);
   startPageDataUrls.add(url);
   if (startPageDataUrls.size > 12) {
     const oldest = startPageDataUrls.values().next().value as string | undefined;
@@ -1787,6 +1793,9 @@ const flushSessionSync = (): void => {
   }
 };
 
+// session.json czytany równolegle z resztą startu (zaczyna się w bootstrap), zużywany przez createMainWindow.
+let pendingSessionLoad: Promise<SessionData> | null = null;
+
 const loadSession = async (): Promise<SessionData> => {
   try {
     return normalizeSessionData(JSON.parse(await fs.readFile(sessionFilePath, "utf8")));
@@ -1999,8 +2008,8 @@ const ADBLOCK_RETRY_MS = 10 * 60 * 1000;
 const ADBLOCK_INJECT_CHANNEL = "@ghostery/adblocker/inject-cosmetic-filters";
 const ADBLOCK_MUTATION_CHANNEL = "@ghostery/adblocker/is-mutation-observer-enabled";
 const ADBLOCKER_PRELOAD_PATH = require.resolve("@ghostery/adblocker-electron-preload");
-const ADBLOCK_LISTS: readonly string[] = [
-  ...fullLists,
+const getAdblockLists = (): string[] => [
+  ...loadAdblockerModule().fullLists,
   "https://easylist-downloads.adblockplus.org/easylistpolish.txt",
 ];
 
@@ -2120,7 +2129,7 @@ const getAdblockerStatus = (): AdblockerStatus => {
 const buildAdblockerEngine = async (): Promise<ElectronBlocker | null> => {
   try {
     console.info("Content blocking: fetching filter lists…");
-    const engine = await ElectronBlocker.fromLists(fetch, [...ADBLOCK_LISTS]);
+    const engine = await loadAdblockerModule().ElectronBlocker.fromLists(fetch, getAdblockLists());
     adblockError = null;
     console.info("Content blocking: engine ready.");
     return engine;
@@ -2139,7 +2148,7 @@ const ensureAdblockerEngine = async (): Promise<void> => {
   // Fast path: cached serialized engine from a previous run.
   try {
     const cached = await fs.readFile(adblockEngineCachePath);
-    adblockBlocker = ElectronBlocker.deserialize(cached);
+    adblockBlocker = loadAdblockerModule().ElectronBlocker.deserialize(cached);
     adblockReady = true;
     adblockError = null;
     notifySettingsPage("adblock-status", getAdblockerStatus());
@@ -2275,6 +2284,9 @@ const attachAdblockerToSession = (targetSession: Electron.Session): void => {
   targetSession.registerPreloadScript({
     type: "frame",
     filePath: ADBLOCKER_PRELOAD_PATH,
+    // Tylko strony WWW: powłoka, HUD-y i strony wewnętrzne nie potrzebują preloadu filtrów kosmetycznych.
+    matches: ["http://*/*", "https://*/*"],
+    matchOriginAsFallback: true,
   });
   if (getPausingBlocker(adblockScopeFor(targetSession)) === null) bindAdblockWebRequest(targetSession);
 };
@@ -6931,11 +6943,6 @@ const createHudView = (html: string): WebContentsView => {
   return view;
 };
 
-const createHudViews = (): void => {
-  hudProgressView = createHudView(PROGRESS_HUD_HTML);
-  hudStatusView = createHudView(STATUS_HUD_HTML);
-};
-
 const destroyHudViews = (): void => {
   if (hudProgressHideTimer) clearTimeout(hudProgressHideTimer);
   hudProgressHideTimer = null;
@@ -7029,7 +7036,8 @@ const positionHudViews = (): void => {
 
 let hudProgressToken = 0;
 const startLoadProgress = (): void => {
-  if (!isHudViewAlive(hudProgressView) || (htmlFullscreenTabId !== null)) return;
+  // Widok HUD powstaje leniwie w ensureHudOnTop (przy pierwszym ładowaniu strony), a nie na starcie okna.
+  if (!mainWindow || mainWindow.isDestroyed() || htmlFullscreenTabId !== null) return;
   if (hudProgressHideTimer) {
     clearTimeout(hudProgressHideTimer);
     hudProgressHideTimer = null;
@@ -7064,14 +7072,14 @@ const syncLoadProgressForActiveTab = (): void => {
 
 const setHoverStatusUrl = (url: string): void => {
   const view = hudStatusView;
-  if (!isHudViewAlive(view)) return;
   const token = ++hudStatusToken;
   const text = url.length > 600 ? `${url.slice(0, 600)}…` : url;
   if (!text || htmlFullscreenTabId !== null) {
     hudStatusText = "";
-    view.setVisible(false);
+    if (isHudViewAlive(view)) view.setVisible(false);
     return;
   }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   void (async () => {
     const live = await ensureHudOnTop("status");
     if (!live || token !== hudStatusToken) return;
@@ -9427,9 +9435,15 @@ const getResourceLimiter = (): ResourceLimiter => {
   return resourceLimiter;
 };
 
+// Treść experimental-settings.json odczytana już przez relaunchWithHardMemoryLimitIfNeeded (undefined = nieczytana, null = brak pliku).
+let preloadedExperimentalSettingsRaw: string | null | undefined;
+
 const loadExperimentalSettings = async (): Promise<void> => {
   try {
-    const raw = await fs.readFile(experimentalSettingsFilePath, "utf8");
+    const preloaded = preloadedExperimentalSettingsRaw;
+    preloadedExperimentalSettingsRaw = undefined;
+    if (preloaded === null) throw new Error("missing");
+    const raw = preloaded ?? await fs.readFile(experimentalSettingsFilePath, "utf8");
     experimentalSettings = normalizeExperimentalSettings(JSON.parse(raw), getSystemInfo());
   } catch {
     experimentalSettings = normalizeExperimentalSettings(null, getSystemInfo());
@@ -9470,10 +9484,15 @@ const setExperimentalSettings = async (patch: unknown) => {
 let hardLimitFailure: "failed" | "unavailable" | null = null;
 const relaunchWithHardMemoryLimitIfNeeded = async (): Promise<boolean> => {
   try {
-    const settings = normalizeExperimentalSettings(
-      JSON.parse(fsSync.readFileSync(experimentalSettingsFilePath, "utf8")),
-      getSystemInfo(),
-    );
+    let raw: string;
+    try {
+      raw = fsSync.readFileSync(experimentalSettingsFilePath, "utf8");
+    } catch (error) {
+      preloadedExperimentalSettingsRaw = null;
+      throw error;
+    }
+    preloadedExperimentalSettingsRaw = raw;
+    const settings = normalizeExperimentalSettings(JSON.parse(raw), getSystemInfo());
     if (!shouldRelaunchUnderScope({
       platform: process.platform,
       enabled: settings.ramLimiterEnabled,
@@ -10740,12 +10759,12 @@ const startUpdateDownload = async (version: string): Promise<void> => {
   }
 
   updateDownloadInFlight = true;
-  updateCancellationToken = new CancellationToken();
+  updateCancellationToken = new (loadUpdaterModule().CancellationToken)();
   lastUpdateProgressBroadcast = 0;
   createUpdateDownloadRecord(version);
 
   try {
-    await autoUpdater.downloadUpdate(updateCancellationToken);
+    await getAutoUpdater().downloadUpdate(updateCancellationToken);
   } catch (error) {
     const cancelled = updateCancellationToken?.cancelled === true;
     finishUpdateDownload(
@@ -10775,7 +10794,7 @@ const applyUpdateAndQuit = (): void => {
     try { app.exit(0); } catch { process.exit(0); }
   }, UPDATE_QUIT_FALLBACK_MS);
   try {
-    autoUpdater.quitAndInstall(false, true);
+    getAutoUpdater().quitAndInstall(false, true);
   } catch (error) {
     console.error("quitAndInstall failed:", error);
     quittingForUpdate = false;
@@ -10785,28 +10804,28 @@ const applyUpdateAndQuit = (): void => {
 
 const registerAutoUpdater = (): void => {
   // Pobieranie uruchamiamy ręcznie (startUpdateDownload), żeby było widoczne i anulowalne.
-  autoUpdater.autoDownload = false;
+  getAutoUpdater().autoDownload = false;
 
-  autoUpdater.on("checking-for-update", () => {
+  getAutoUpdater().on("checking-for-update", () => {
     updateCheckInProgress = true;
   });
 
-  autoUpdater.on("update-not-available", () => {
+  getAutoUpdater().on("update-not-available", () => {
     updateCheckInProgress = false;
   });
 
-  autoUpdater.on("update-available", () => {
+  getAutoUpdater().on("update-available", () => {
     updateCheckInProgress = false;
   });
 
-  autoUpdater.on("error", (error) => {
+  getAutoUpdater().on("error", (error) => {
     updateCheckInProgress = false;
     if (quittingForUpdate) { quittingForUpdate = false; setUnloadGuardBypass(false); }
     if (updateStatus.state === "checking" || updateStatus.state === "downloading") setUpdateStatus({ state: "error" });
     console.error("Auto-update error:", error);
   });
 
-  autoUpdater.on("download-progress", (progress) => {
+  getAutoUpdater().on("download-progress", (progress) => {
     const now = Date.now();
     if (now - lastUpdateProgressBroadcast < UPDATE_PROGRESS_THROTTLE_MS) {
       return;
@@ -10818,7 +10837,7 @@ const registerAutoUpdater = (): void => {
     });
   });
 
-  autoUpdater.on("update-downloaded", async (info) => {
+  getAutoUpdater().on("update-downloaded", async (info) => {
     downloadedUpdateVersion = info.version;
     setUpdateStatus({ state: "downloaded", version: info.version });
     const record = downloadRecords.find((entry) => entry.id === UPDATE_DOWNLOAD_ID);
@@ -10964,7 +10983,7 @@ const runUpdateCheck = async (): Promise<UpdateStatus> => {
       setUpdateStatus({ state: "downloaded", version: downloadedUpdateVersion, checkedAt: Date.now() });
       return updateStatus;
     }
-    const result = await autoUpdater.checkForUpdates();
+    const result = await getAutoUpdater().checkForUpdates();
     if (result?.isUpdateAvailable) {
       setUpdateStatus({ state: "downloading", version: result.updateInfo.version, checkedAt: Date.now() });
       void startUpdateDownload(result.updateInfo.version);
@@ -11196,9 +11215,10 @@ const createMainWindow = async (
   onProgress?.(58, "Loading app shell...");
   await mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
   onProgress?.(79, "Opening first tab...");
-  createHudViews();
   compactChrome?.setEnabled(layoutSettings.compactMode);
-  const previousSession = await loadSession();
+  const sessionLoad = pendingSessionLoad ?? loadSession();
+  pendingSessionLoad = null;
+  const previousSession = await sessionLoad;
   // Ostatnio zamknięte karty przeżywają restart (Ctrl+Shift+T), także gdy karty nie są przywracane.
   recentlyClosedTabs = previousSession.recentlyClosed;
   workspaces = previousSession.workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, icon: workspace.icon, color: workspace.color }));
@@ -11399,8 +11419,7 @@ const bootstrap = async (): Promise<void> => {
     START_PAGE_BACKGROUND_FILE,
   );
 
-  await detectOnboarding();
-  await Promise.all([loadStartPageBackgroundColor(), loadLanguage(), loadSearchSettings(), loadLayoutSettings(), loadToolbarPins(), loadGlanceSettings(), loadTabSleepSettings(), loadAdblockSettings(), loadAdblockExceptions(), loadExperimentalSettings(), loadStartupSettings(), loadAnimationSettings(), loadZoomStore()]);
+  await Promise.all([detectOnboarding(), loadStartPageBackgroundColor(), loadLanguage(), loadSearchSettings(), loadLayoutSettings(), loadToolbarPins(), loadGlanceSettings(), loadTabSleepSettings(), loadAdblockSettings(), loadAdblockExceptions(), loadExperimentalSettings(), loadStartupSettings(), loadAnimationSettings(), loadZoomStore()]);
   applyExperimentalSettings();
   startPageBackgroundColor = getThemeTokens().bg;
   applyStartPageBackgroundColor();
@@ -11416,22 +11435,25 @@ const bootstrap = async (): Promise<void> => {
     loadStats(),
   ]);
 
-  await createSplashWindow();
-  updateSplashProgress(8, "Starting MonoBrowser...");
-
-  // Tryb przenośny: przywróć sesje z magazynu na nośniku (ew. po haśle) przed odtworzeniem kart.
-  await initPortableSession(() => (appLanguage === "pl" ? "pl" : "en"));
-
   if (SPLASH_ONLY_MODE) {
+    // Podgląd samego ekranu powitalnego; przy zwykłym starcie splash nie jest już pokazywany,
+    // bo opóźniał utworzenie głównego okna (osobne okno + renderer) tylko po to, by mignąć.
+    await createSplashWindow();
     updateSplashProgress(100, "Splash preview mode");
     return;
   }
+
+  // Tryb przenośny: przywróć sesje z magazynu na nośniku (ew. po haśle) przed odtworzeniem kart.
+  await initPortableSession(() => (appLanguage === "pl" ? "pl" : "en"));
+  pendingSessionLoad = loadSession();
 
   setupPermissionHandlers(session.defaultSession);
   registerCertificateErrorHandler((contents) => resolveTabByWebContentsId(contents.id)?.isPrivate ?? false, () => experimentalSettings.trustLocalhostCertificates);
   registerAuthHandler();
   applySpellcheckLanguages();
   registerIpc();
+  // Dane są zapisywane przy każdej zmianie, więc nic, co może otworzyć kartę (rozszerzenia, okno), nie rusza
+  // przed ich odczytem – inaczej pierwszy zapis nadpisałby plik pustą listą. Odczyt trwa od początku bootstrap.
   await persistentDataLoad;
   registerDownloadHandling();
   initAdblocker();
@@ -11465,28 +11487,19 @@ const bootstrap = async (): Promise<void> => {
   startStatsTimer();
   startTabSleepTimer();
 
-  updateSplashProgress(28, "Preparing interface...");
-  setupApplicationMenu();
-  await createMainWindow({
-    showImmediately: false,
-    onProgress: updateSplashProgress,
+  await createMainWindow({ showImmediately: true });
+
+  // Rzeczy niepotrzebne do pierwszego obrazu: po pokazaniu okna.
+  setImmediate(() => {
+    setupApplicationMenu();
+    scheduleAutoUpdateChecks();
+    // Device handoff: the network listener only starts when the user enabled it.
+    void handoff.init().catch((error) => console.warn("Handoff init failed:", error));
   });
-
-  updateSplashProgress(94, "Finalizing startup...");
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.show();
-    mainWindow.focus();
-  }
-
-  updateSplashProgress(100, "Ready");
-  destroySplashWindow();
-
-  scheduleAutoUpdateChecks();
-  // Device handoff: the network listener only starts when the user enabled it.
-  void handoff.init().catch((error) => console.warn("Handoff init failed:", error));
 };
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
+// Blokadę bierze start.ts przed załadowaniem tego modułu (main.js uruchomiony bezpośrednio prosi o nią sam).
+const hasSingleInstanceLock = app.hasSingleInstanceLock() || app.requestSingleInstanceLock();
 
 if (!hasSingleInstanceLock) {
   app.quit();

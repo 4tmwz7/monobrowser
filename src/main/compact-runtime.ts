@@ -261,7 +261,14 @@ export const createCompactChrome = (deps: CompactDeps): CompactChrome => {
       if (next === enabled) return;
       enabled = next;
       if (next) {
-        create();
+        // Na starcie okno jest jeszcze ukryte: nakładka i pasek krawędzi (2 dodatkowe procesy renderera)
+        // nie są wtedy potrzebne, więc powstają dopiero po pokazaniu okna.
+        const win = deps.getMainWindow();
+        if (win && !win.isDestroyed() && !win.isVisible()) {
+          win.once("show", () => { if (enabled) create(); });
+        } else {
+          create();
+        }
         startTimer();
       } else {
         stopTimer();

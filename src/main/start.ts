@@ -13,4 +13,10 @@ try {
   // Brak cache nie wpływa na działanie aplikacji.
 }
 
-require("./main.js");
+// Blokada pojedynczej instancji przed załadowaniem main.js: drugie uruchomienie (np. kliknięcie linku) przekazuje
+// argumenty działającej instancji i kończy się, nie ładując całej aplikacji.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  require("./main.js");
+}

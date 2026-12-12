@@ -2,7 +2,7 @@
 // The Bonjour socket is created lazily and destroyed in stop(): nothing touches the network while handoff is disabled.
 // TXT record: v=1, id=<32 hex device id>, pair=1 while a pairing window is open,
 // cb=<16 hex callback tag> while this device waits for the other side to dial it back (see callbackTag). No device name is advertised.
-import Bonjour from "bonjour-service";
+import type { Bonjour } from "bonjour-service";
 import { SERVICE_TYPE, isCallbackTag, isDeviceId, isUsableAddress } from "./pairing.js";
 import type { DiscoveredService, Discovery } from "./manager.js";
 
@@ -25,7 +25,8 @@ export class BonjourDiscovery implements Discovery {
   private readonly browsers = new Set<{ stop: () => void }>();
 
   private instance(): Bonjour {
-    if (!this.bonjour) this.bonjour = new Bonjour();
+    // Loaded on first use only: bonjour-service (and its dependencies) stay off the app's startup path.
+    if (!this.bonjour) this.bonjour = new (require("bonjour-service") as typeof import("bonjour-service")).Bonjour();
     return this.bonjour;
   }
 

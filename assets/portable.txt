@@ -1,0 +1,5 @@
+MonoBrowser - portable mode.
+
+This file turns on portable mode: everything the browser saves (profile, cookies, cache, downloads list)
+is kept in the "MonoBrowser Data" folder next to MonoBrowser.exe instead of in the user profile.
+Delete this file to use the normal profile instead.

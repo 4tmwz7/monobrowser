@@ -7,12 +7,15 @@ import { detectPortable, portablePaths, type PortableDetection, type PortablePat
 
 export type PortableInfo = PortableDetection & { paths: PortablePaths };
 
-let resolved = false;
-let current: PortableInfo | null = null;
+// start.js (plain tsc output) and the bundled main.js each carry their own copy of this module, so the detected
+// state lives on a process-wide symbol: both copies must agree on whether portable mode is on.
+type PortableState = { resolved: boolean; current: PortableInfo | null };
+const STATE_KEY = Symbol.for("monobrowser.portable-mode");
+const state: PortableState = ((globalThis as Record<symbol, unknown>)[STATE_KEY] ??= { resolved: false, current: null }) as PortableState;
 
 export const applyPortableMode = (): PortableInfo | null => {
-  if (resolved) return current;
-  resolved = true;
+  if (state.resolved) return state.current;
+  state.resolved = true;
 
   const detection = detectPortable({
     env: process.env,
@@ -47,9 +50,9 @@ export const applyPortableMode = (): PortableInfo | null => {
   app.setAppLogsPath(paths.logs);
   app.commandLine.appendSwitch("disk-cache-dir", paths.cache);
 
-  current = { ...detection, paths };
-  return current;
+  state.current = { ...detection, paths };
+  return state.current;
 };
 
-export const getPortableInfo = (): PortableInfo | null => current;
-export const isPortableMode = (): boolean => current !== null;
+export const getPortableInfo = (): PortableInfo | null => state.current;
+export const isPortableMode = (): boolean => state.current !== null;
