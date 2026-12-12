@@ -29,6 +29,14 @@ Notes:
 - On Wayland sessions the app runs as a native Wayland client; XWayland can be forced with `--ozone-platform=x11`.
 - If the AppImage fails to start because FUSE is missing, run it with `--appimage-extract-and-run`.
 
+## Startup and performance
+
+- The window and the first tab load at the same time; extensions and the built-in ad blocker start after the window is shown when nothing needs them earlier.
+- Find (`Ctrl+F`), the command palette (`Ctrl+K`) and notes (`Ctrl+Shift+M`) are kept ready after their first use, so they open instantly.
+- Tab, loading-bar and compact-mode animations use GPU-friendly transforms only; animations can be reduced or turned off in settings.
+- **Background mode** (off by default, Settings → Browsing → On startup → "Keep running in the background after closing the window"): closing the window only hides it, so launching MonoBrowser again shows it almost instantly. Quit completely with `Ctrl+Q`.
+- On Linux, the extracted `tar.gz` build (`npm run dist:linux:tar`) starts faster than the AppImage, which has to mount itself on every launch.
+
 ## Extensions
 
 - Install Chrome extensions straight from the Chrome Web Store ("Add to MonoBrowser"); installed extensions update automatically.
@@ -82,7 +90,7 @@ See `THIRD-PARTY-NOTICES.md` for the copyright notices.
 - Windows installers are not code-signed, so SmartScreen may show a warning on first run.
 - The Linux AppImage is not signed; verify downloads against the checksums in `latest-linux.yml`.
 - Camera, microphone, location, notifications, and clipboard-read requests from sites are blocked unless you allow them in a prompt; the choice lasts until the app is closed.
-- Only one MonoBrowser instance runs at a time; launching it again focuses the existing window.
+- Only one MonoBrowser instance runs at a time; launching it again focuses the existing window (or shows it again in background mode).
 
 ## Keyboard shortcuts
 
@@ -107,6 +115,7 @@ See `THIRD-PARTY-NOTICES.md` for the copyright notices.
 - `Alt+Left` / `Alt+Right` - navigate back or forward
 - `Ctrl++` / `Ctrl+-` / `Ctrl+0` - control page zoom
 - `F11` - toggle full screen
+- `Ctrl+Q` - quit MonoBrowser (also when background mode is on)
 
 ## License
 

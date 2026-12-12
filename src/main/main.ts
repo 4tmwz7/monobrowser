@@ -11433,7 +11433,7 @@ const setupApplicationMenu = (): void => {
             closeCurrentTab();
           },
         },
-        { role: "quit", label: copy.quit } as MenuItemConstructorOptions,
+        { role: "quit", label: copy.quit, accelerator: "CmdOrCtrl+Q" } as MenuItemConstructorOptions,
       ],
     },
     {
