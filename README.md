@@ -3,12 +3,12 @@
 > [!NOTE]
 > **Maintenance status:** Active development is now focused on [MonoBrowser for Android](https://github.com/4tmwz7/monobrowser-mobile). This desktop (PC) version will be updated rarely, if ever.
 
-MonoBrowser is a small desktop browser for Windows and Linux, built with Electron, TypeScript, and esbuild. The latest stable release is [v0.7.3](https://github.com/4tmwz7/monobrowser/releases/tag/v0.7.3).
+MonoBrowser is a small desktop browser for Windows and Linux, built with Electron, TypeScript, and esbuild. The latest stable release is [v0.7.5](https://github.com/4tmwz7/monobrowser/releases/tag/v0.7.5).
 
 ## Download
 
-- [Windows x64 installer](https://github.com/4tmwz7/monobrowser/releases/download/v0.7.3/MonoBrowser-Setup-0.7.3.exe)
-- [Linux x64 AppImage](https://github.com/4tmwz7/monobrowser/releases/download/v0.7.3/MonoBrowser-0.7.3-x86_64.AppImage)
+- [Windows x64 installer](https://github.com/4tmwz7/monobrowser/releases/download/v0.7.5/MonoBrowser-Setup-0.7.5.exe)
+- [Linux x64 AppImage](https://github.com/4tmwz7/monobrowser/releases/download/v0.7.5/MonoBrowser-0.7.5-x86_64.AppImage)
 
 ## System requirements
 
