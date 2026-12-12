@@ -65,7 +65,7 @@ type LayoutSettings = {
   compactMode: boolean;
   hideWindowControls: boolean;
 };
-type StartupSettings = { startupMode: "restore" | "newtab" };
+type StartupSettings = { startupMode: "restore" | "newtab"; backgroundMode: boolean };
 type TabSleepSettings = { afterMinutes: number; neverSleepSites: string[] };
 type GlanceSettings = { enabled: boolean; trigger: "alt" | "ctrl" | "shift" | "longpress" };
 type GlanceViewState = {
@@ -123,6 +123,21 @@ type PaletteItem = {
   tabId?: number;
 };
 
+// Favicons (large data URLs) are only sent when they change; "mb-favicon:same" stands for the last one received for that tab.
+const FAVICON_SAME = "mb-favicon:same";
+const knownFavicons = new Map<number, string>();
+const resolveFavicons = (payload: TabsStatePayload): TabsStatePayload => {
+  const seen = new Set<number>();
+  for (const tab of payload.tabs) {
+    seen.add(tab.id);
+    if (tab.favicon === FAVICON_SAME) tab.favicon = knownFavicons.get(tab.id) ?? null;
+    else if (typeof tab.favicon === "string") knownFavicons.set(tab.id, tab.favicon);
+    else knownFavicons.delete(tab.id);
+  }
+  for (const id of knownFavicons.keys()) if (!seen.has(id)) knownFavicons.delete(id);
+  return payload;
+};
+
 const browserApi = {
   createTab: (initialUrl?: string): Promise<number> =>
     ipcRenderer.invoke("tabs:create", initialUrl),
@@ -133,7 +148,12 @@ const browserApi = {
   switchTab: (tabId: number): Promise<boolean> =>
     ipcRenderer.invoke("tabs:switch", tabId),
   getTabsState: (): Promise<TabsStatePayload> =>
-    ipcRenderer.invoke("tabs:get-state"),
+    ipcRenderer.invoke("tabs:get-state").then(resolveFavicons),
+  // Everything the shell needs at startup in one round trip (tabs, language, layout, extension toolbar, pins, share state).
+  getShellInit: (): Promise<unknown> => ipcRenderer.invoke("shell:init").then((init: { tabs?: TabsStatePayload } | null) => {
+    if (init?.tabs) resolveFavicons(init.tabs);
+    return init;
+  }),
   getWorkspaces: (): Promise<WorkspacesPayload> => ipcRenderer.invoke("workspaces:get"),
   switchWorkspace: (id: string): Promise<boolean> => ipcRenderer.invoke("workspaces:switch", id),
   createWorkspace: (anchor?: { x: number; y: number; rect?: { x: number; y: number; width: number; height: number }; placement?: "below" | "above" | "right" | "left" }): Promise<string | null> =>
@@ -289,7 +309,7 @@ const browserApi = {
     const listener = (
       _event: Electron.IpcRendererEvent,
       payload: TabsStatePayload,
-    ) => callback(payload);
+    ) => callback(resolveFavicons(payload));
     ipcRenderer.on("tabs:state", listener);
     return () => ipcRenderer.removeListener("tabs:state", listener);
   },

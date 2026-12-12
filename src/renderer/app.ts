@@ -58,6 +58,7 @@ type BrowserApi = {
   switchTab: (tabId: number) => Promise<boolean>;
   moveTab: (tabId: number, beforeTabId: number | null) => Promise<boolean>;
   getTabsState: () => Promise<TabsStatePayload>;
+  getShellInit: () => Promise<unknown>;
   switchWorkspace: (id: string) => Promise<boolean>;
   createWorkspace: (anchor?: PopupAnchorArg) => Promise<string | null>;
   moveTabToWorkspace: (tabId: number, workspaceId: string) => Promise<boolean>;
@@ -1273,7 +1274,7 @@ const wireEvents = (): void => {
     })().catch((error) => console.error("extension activation failed:", error));
   });
   window.browserApi.onExtensionToolbarChanged(setExtensionInfo);
-  void window.browserApi.getExtensionActionsInfo().then(setExtensionInfo).catch(() => undefined);
+  void shellInit.then((init) => init?.extensions ?? window.browserApi.getExtensionActionsInfo()).then(setExtensionInfo).catch(() => undefined);
 
   settingsButton.addEventListener("click", async () => {
     await window.browserApi.openSettingsWindow();
@@ -1321,7 +1322,7 @@ const wireEvents = (): void => {
   window.browserApi.onToolbarPinsChanged(renderToolbarPins);
   // Tooltips are localized in the main process: refetch when the language changes.
   window.browserApi.onLanguageChanged(() => { void window.browserApi.getToolbarPins().then(renderToolbarPins); });
-  void window.browserApi.getToolbarPins().then(renderToolbarPins);
+  void shellInit.then((init) => init?.toolbarPins ?? window.browserApi.getToolbarPins()).then(renderToolbarPins);
 
   // Like Chrome: a click that focuses the address bar selects all of it; a
   // click into an already focused field just places the caret.
@@ -1379,7 +1380,7 @@ const wireEvents = (): void => {
   });
   shareStop.addEventListener("click", () => { void window.browserApi.handoffCobrowseStop(); });
   window.browserApi.onHandoffShellState((next) => { shareState = next; renderShare(); });
-  void window.browserApi.handoffGetShellState().then((next) => { shareState = next as ShareState; renderShare(); }).catch(() => undefined);
+  void shellInit.then((init) => init?.share ?? window.browserApi.handoffGetShellState()).then((next) => { shareState = next as ShareState; renderShare(); }).catch(() => undefined);
 
   zoomPill.addEventListener("click", () => {
     void window.browserApi.resetZoom();
@@ -1580,14 +1581,29 @@ const wireEvents = (): void => {
 
 };
 
+type ShellInit = {
+  tabs: TabsStatePayload;
+  language: AppLanguage;
+  layout: LayoutSettings;
+  extensions: unknown;
+  toolbarPins: unknown;
+  share: unknown;
+};
+// Started before wireEvents(): the startup state (tabs, language, layout, toolbar bits) arrives in a single IPC round trip.
+let shellInit: Promise<ShellInit | null> = Promise.resolve(null);
+
 const bootstrap = async (): Promise<void> => {
+  shellInit = window.browserApi.getShellInit().then((init) => init as ShellInit).catch(() => null);
   wireEvents();
 
-  const [tabsState, language, layoutSettings] = await Promise.all([
-    window.browserApi.getTabsState(),
-    window.browserApi.getLanguage(),
-    window.browserApi.getLayoutSettings(),
-  ]);
+  const init = await shellInit;
+  const [tabsState, language, layoutSettings] = init
+    ? [init.tabs, init.language, init.layout] as const
+    : await Promise.all([
+      window.browserApi.getTabsState(),
+      window.browserApi.getLanguage(),
+      window.browserApi.getLayoutSettings(),
+    ]);
 
   state.tabs = tabsState.tabs;
   state.activeTabId = tabsState.activeTabId;

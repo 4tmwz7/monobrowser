@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog, session, shell } from "electron";
 import type { ContextMenuParams, Extension, MenuItem, Session, WebContents } from "electron";
-import { ElectronChromeExtensions } from "electron-chrome-extensions";
-import { installChromeWebStore, uninstallExtension, updateExtensions } from "electron-chrome-web-store";
+import type { ElectronChromeExtensions as ElectronChromeExtensionsType } from "electron-chrome-extensions";
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionToolbarInfo } from "./extension-toolbar.js";
@@ -14,6 +13,15 @@ import {
   withListEntry,
   type ExtensionEntry, type ExtensionSource, type ExtensionsState,
 } from "./extensions-logic.js";
+
+// Both libraries cost ~20 ms of require() and are only needed once extensions are started (lazily, see startExtensions).
+type ChromeExtensionsModule = typeof import("electron-chrome-extensions");
+type ChromeWebStoreModule = typeof import("electron-chrome-web-store");
+let chromeExtensionsModule: ChromeExtensionsModule | null = null;
+let chromeWebStoreModule: ChromeWebStoreModule | null = null;
+const loadChromeExtensions = (): ChromeExtensionsModule => (chromeExtensionsModule ??= require("electron-chrome-extensions") as ChromeExtensionsModule);
+const loadChromeWebStore = (): ChromeWebStoreModule => (chromeWebStoreModule ??= require("electron-chrome-web-store") as ChromeWebStoreModule);
+type ElectronChromeExtensions = ElectronChromeExtensionsType;
 
 // Chrome extension support: electron-chrome-extensions (chrome.* APIs, toolbar actions, popups, context menus,
 // chrome.windows) plus electron-chrome-web-store (install from chromewebstore.google.com, auto-updates).
@@ -138,8 +146,8 @@ const setState = (next: ExtensionsState): void => {
 };
 
 // ── Discovery ────────────────────────────────────────────────────────────────
-const discover = (): ExtensionEntry[] =>
-  discoverExtensionEntries(getExtensionsDir(), state.external, {
+const discover = (current: ExtensionsState = state): ExtensionEntry[] =>
+  discoverExtensionEntries(getExtensionsDir(), current.external, {
     subfolders: (dir) => {
       try {
         return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
@@ -457,6 +465,19 @@ const registerBrowserAlias = (target: Session): void => {
   }
 };
 
+// electron-chrome-web-store registers its preload for every frame, but the script only does something on
+// chromewebstore.google.com (it checks location.href itself). Re-register it with a URL filter so ordinary pages skip it.
+const narrowWebStorePreload = (target: Session): void => {
+  try {
+    const script = target.getPreloadScripts().find((entry) => entry.id === "electron-chrome-web-store" && entry.type === "frame");
+    if (!script || script.matches) return;
+    target.unregisterPreloadScript(script.id);
+    target.registerPreloadScript({ id: script.id, type: "frame", filePath: script.filePath, matches: ["https://chromewebstore.google.com/*"] });
+  } catch (error) {
+    console.error("[extensions] could not narrow the web store preload:", error);
+  }
+};
+
 const trackWorkers = (scope: Scope, target: Session): void => {
   target.serviceWorkers.on("running-status-changed", ({ versionId, runningStatus }) => {
     if (runningStatus !== "running") return;
@@ -468,7 +489,7 @@ const trackWorkers = (scope: Scope, target: Session): void => {
 };
 
 const createInstance = (scope: Scope, target: Session): ElectronChromeExtensions => {
-  const instance = new ElectronChromeExtensions({
+  const instance = new (loadChromeExtensions().ElectronChromeExtensions)({
     session: target,
     async createTab(details) {
       const window = host?.getWindow();
@@ -597,6 +618,25 @@ const beforeInstall = async (details: { localizedName: string; manifest: unknown
   return { action: result.response === 0 ? "allow" : "deny" };
 };
 
+/** True when at least one extension (Web Store, unpacked or external) is installed - checked without loading the libraries. */
+export const hasInstalledExtensions = (): boolean => {
+  try {
+    return discover(readState()).length > 0;
+  } catch {
+    return true;
+  }
+};
+
+/** The Chrome Web Store only offers "Add to Chrome" to Chrome-like browsers: drop the Electron/app tokens from the UA. */
+export const applyChromeUserAgent = (): void => {
+  const stockUserAgent = app.userAgentFallback;
+  const chromeUserAgent = stockUserAgent.replace(/\s(Electron|MonoBrowser)\/\S+/g, "");
+  if (chromeUserAgent !== stockUserAgent) {
+    app.userAgentFallback = chromeUserAgent;
+    session.defaultSession.setUserAgent(chromeUserAgent);
+  }
+};
+
 /**
  * Sets up extension support: state, API instance for the default session, <browser-action-list> icons, the Web
  * Store, and loads every enabled extension. Call before any tab is created.
@@ -614,18 +654,12 @@ export const startExtensions = async (extensionsHost: ExtensionsHost): Promise<v
   if (state.pinned === null) setState(migratePinned(state, entries.map((entry) => entry.key)));
   privateProfileWanted = entries.some((entry) => !state.disabled.includes(entry.key) && state.privateAllowed.includes(entry.key));
 
-  // The Chrome Web Store only offers "Add to Chrome" to Chrome-like browsers: drop the Electron/app tokens from the UA.
-  const stockUserAgent = app.userAgentFallback;
-  const chromeUserAgent = stockUserAgent.replace(/\s(Electron|MonoBrowser)\/\S+/g, "");
-  if (chromeUserAgent !== stockUserAgent) {
-    app.userAgentFallback = chromeUserAgent;
-    session.defaultSession.setUserAgent(chromeUserAgent);
-  }
+  applyChromeUserAgent();
 
   try {
     instances.default = createInstance("default", session.defaultSession);
     // The shell UI (<browser-action-list>) runs in the default session and draws icons through crx://.
-    ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
+    loadChromeExtensions().ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
   } catch (error) {
     instances.default = null;
     console.error("[extensions] init failed:", error);
@@ -640,13 +674,14 @@ export const startExtensions = async (extensionsHost: ExtensionsHost): Promise<v
     await fs.promises.mkdir(getExtensionsDir(), { recursive: true });
     // Web Store installs live in the same directory as unpacked extensions. We load everything ourselves so that
     // disabled extensions stay unloaded (and nothing is loaded twice).
-    await installChromeWebStore({
+    await loadChromeWebStore().installChromeWebStore({
       session: session.defaultSession,
       extensionsPath: getExtensionsDir(),
       loadExtensions: false,
       autoUpdate: true,
       beforeInstall: (details) => beforeInstall(details),
     });
+    narrowWebStorePreload(session.defaultSession);
   } catch (error) {
     console.error("[extensions] Chrome Web Store init failed:", error);
   }
@@ -659,7 +694,7 @@ export const startExtensions = async (extensionsHost: ExtensionsHost): Promise<v
   // off the startup path (it hits the network and may reload updated extensions).
   if (entries.length > 0) {
     const timer = setTimeout(() => {
-      void updateExtensions(session.defaultSession).catch((error) => console.error("[extensions] update check failed:", error));
+      void loadChromeWebStore().updateExtensions(session.defaultSession).catch((error) => console.error("[extensions] update check failed:", error));
     }, EXTENSION_UPDATE_DELAY_MS);
     timer.unref?.();
   }
@@ -827,7 +862,7 @@ export const removeInstalledExtension = async (key: unknown): Promise<Extensions
   try {
     unloadEntry(entry);
     if (entry.source === "store" && entry.storeId) {
-      await uninstallExtension(entry.storeId, { session: session.defaultSession, extensionsPath: getExtensionsDir() });
+      await loadChromeWebStore().uninstallExtension(entry.storeId, { session: session.defaultSession, extensionsPath: getExtensionsDir() });
     } else if (entry.source === "unpacked") {
       await fs.promises.rm(entry.dir, { recursive: true, force: true });
     }

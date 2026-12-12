@@ -12,3 +12,10 @@ test("normalizeStartupSettings keeps valid modes", () => {
   assert.equal(normalizeStartupSettings({ startupMode: "newtab" }).startupMode, "newtab");
   assert.equal(normalizeStartupSettings({ startupMode: "restore" }).startupMode, "restore");
 });
+
+test("normalizeStartupSettings keeps background mode opt-in", () => {
+  assert.equal(DEFAULT_STARTUP_SETTINGS.backgroundMode, false);
+  assert.equal(normalizeStartupSettings({ startupMode: "newtab" }).backgroundMode, false);
+  assert.equal(normalizeStartupSettings({ backgroundMode: "yes" }).backgroundMode, false);
+  assert.equal(normalizeStartupSettings({ backgroundMode: true }).backgroundMode, true);
+});

@@ -117,6 +117,8 @@ export type HandoffRuntime = {
   init(): Promise<void>;
   shutdown(): void;
   registerIpc(handleTrusted: HandleTrusted): void;
+  /** What the shell indicator needs (same payload as the "handoff:shell-state" IPC). */
+  shellState(): { enabled: boolean; cobrowse: { peerName: string; following: boolean } | null };
   /** Called whenever the browser broadcasts a tab-state change. */
   onTabsChanged(): void;
   menuState(): DevicesMenuState;
@@ -762,6 +764,7 @@ export const createHandoffRuntime = (bridge: HandoffBridge): HandoffRuntime => {
       disable();
     },
     registerIpc,
+    shellState: () => shellState(buildState()),
     onTabsChanged,
     menuState: () => ({
       enabled: settings.enabled && manager?.enabled === true,

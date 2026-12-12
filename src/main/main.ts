@@ -16,7 +16,8 @@ import {
   attachPrivateSession, extensionsAddTab, extensionsRemoveTab, extensionsSelectTab, getExtensionContextMenu, getPausingBlocker,
   isExtensionPopupOpen, listExtensions, loadUnpackedExtension, openExtensionOptions, openExtensionsFolder, privateExtensionsReady,
   privatePartitionFor, removeInstalledExtension, setExtensionAllowedInPrivate, setExtensionEnabled, startExtensions,
-  getExtensionMenuItems, getExtensionToolbarInfo, setExtensionPinned,
+  getExtensionMenuItems, getExtensionToolbarInfo, setExtensionPinned, hasInstalledExtensions, applyChromeUserAgent,
+  type ExtensionsHost,
 } from "./extensions.js";
 import { closeInWindowPopupFromOutside, closeInWindowPopup, setInWindowPopupListener } from "./extension-popup.js";
 import { createOverlayTracker } from "./shell-overlay.js";
@@ -1481,6 +1482,22 @@ const createTabView = (isPrivate: boolean = false, internal: boolean = false): W
   return view;
 };
 
+// Favicons are large data URLs: per receiver (shell window / compact overlay) remember which one it already has and send
+// the "same" marker instead (preload.ts swaps it back). Full payloads (invoke replies) reset what the receiver is known to hold.
+const FAVICON_SAME = "mb-favicon:same";
+const sentFavicons = new WeakMap<WebContents, Map<number, string>>();
+const tabsPayloadFor = (receiver: WebContents, payload: ReturnType<typeof getTabsStatePayload>, full: boolean) => {
+  const previous = full ? undefined : sentFavicons.get(receiver);
+  const current = new Map<number, string>();
+  const tabsOut = payload.tabs.map((tab) => {
+    if (typeof tab.favicon !== "string") return tab;
+    current.set(tab.id, tab.favicon);
+    return previous?.get(tab.id) === tab.favicon ? { ...tab, favicon: FAVICON_SAME } : tab;
+  });
+  sentFavicons.set(receiver, current);
+  return { ...payload, tabs: tabsOut };
+};
+
 let lastWorkspacesPushJson = "";
 const broadcastTabsState = (): void => {
   scheduleSessionSave();
@@ -1494,9 +1511,10 @@ const broadcastTabsState = (): void => {
     tabsBroadcastScheduled = false;
     const payload = getTabsStatePayload();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("tabs:state", payload);
+      mainWindow.webContents.send("tabs:state", tabsPayloadFor(mainWindow.webContents, payload, false));
     }
-    compactChrome?.getContents()?.send("tabs:state", payload);
+    const compactContents = compactChrome?.getContents();
+    if (compactContents && !compactContents.isDestroyed()) compactContents.send("tabs:state", tabsPayloadFor(compactContents, payload, false));
     shellOverlay.refresh();
     handoff.onTabsChanged();
     // Nakładki nie wyświetlają favikon – nie wysyłamy im dużych data URL.
@@ -1524,8 +1542,6 @@ const broadcastHistory = (): void => {
     return;
   }
 
-  mainWindow.webContents.send("history:updated", historyEntries);
-
   // Strona historii odświeża się przyrostowo (bez przeładowania), więc otwarte potwierdzenie nie znika.
   for (const tab of getInternalTabs("history")) {
     const historyContents = getTabContents(tab);
@@ -1545,7 +1561,7 @@ const normalizeHttpOrigin = (value: string): string | null => {
   }
 };
 
-const writeJsonAtomically = async (filePath: string, value: unknown): Promise<void> => {
+const writeJsonAtomically = async (filePath: string, value: unknown, pretty = true): Promise<void> => {
   if (!filePath) {
     return;
   }
@@ -1554,7 +1570,7 @@ const writeJsonAtomically = async (filePath: string, value: unknown): Promise<vo
   const nextWrite = previousWrite.catch(() => undefined).then(async () => {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-    await fs.writeFile(temporaryPath, JSON.stringify(value, null, 2), "utf8");
+    await fs.writeFile(temporaryPath, pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value), "utf8");
     await fs.rename(temporaryPath, filePath);
   });
   jsonWriteQueues.set(filePath, nextWrite);
@@ -2007,7 +2023,7 @@ const ADBLOCK_REFRESH_INTERVAL_MS = 4 * 24 * 60 * 60 * 1000; // refresh lists ev
 const ADBLOCK_RETRY_MS = 10 * 60 * 1000;
 const ADBLOCK_INJECT_CHANNEL = "@ghostery/adblocker/inject-cosmetic-filters";
 const ADBLOCK_MUTATION_CHANNEL = "@ghostery/adblocker/is-mutation-observer-enabled";
-const ADBLOCKER_PRELOAD_PATH = require.resolve("@ghostery/adblocker-electron-preload");
+const getAdblockerPreloadPath = (): string => require.resolve("@ghostery/adblocker-electron-preload");
 const getAdblockLists = (): string[] => [
   ...loadAdblockerModule().fullLists,
   "https://easylist-downloads.adblockplus.org/easylistpolish.txt",
@@ -2283,7 +2299,7 @@ const syncAdblockWithExtensions = (): void => {
 const attachAdblockerToSession = (targetSession: Electron.Session): void => {
   targetSession.registerPreloadScript({
     type: "frame",
-    filePath: ADBLOCKER_PRELOAD_PATH,
+    filePath: getAdblockerPreloadPath(),
     // Tylko strony WWW: powłoka, HUD-y i strony wewnętrzne nie potrzebują preloadu filtrów kosmetycznych.
     matches: ["http://*/*", "https://*/*"],
     matchOriginAsFallback: true,
@@ -2318,6 +2334,14 @@ const initAdblocker = (): void => {
   ipcMain.handle(ADBLOCK_MUTATION_CHANNEL, (event) =>
     Boolean(isBuiltinAdblockOn(event.sender.session === session.defaultSession ? "default" : "private") && adblockReady && adblockBlocker));
 
+};
+
+// Silnik filtrów (odczyt cache + deserializacja + require biblioteki) blokuje główny wątek, więc startuje po pokazaniu
+// okna – chyba że pierwsza karta jest stroną WWW (wtedy musi być gotowy przed jej żądaniami).
+let adblockEngineStarted = false;
+const startAdblockerEngine = (): void => {
+  if (adblockEngineStarted) return;
+  adblockEngineStarted = true;
   void ensureAdblockerEngine();
   scheduleAdblockRefresh();
 };
@@ -3017,7 +3041,7 @@ const registerDownloadHandling = (): void => {
 };
 
 const saveSiteOrigins = async (): Promise<void> => {
-  await writeJsonAtomically(siteOriginsFilePath, siteOriginRecords);
+  await writeJsonAtomically(siteOriginsFilePath, siteOriginRecords, false);
 };
 
 const loadSiteOrigins = async (): Promise<void> => {
@@ -3043,7 +3067,7 @@ const registerVisitedOrigin = async (url: string): Promise<void> => {
     nextRecord,
     ...siteOriginRecords.filter((entry) => entry.origin !== origin),
   ];
-  await saveSiteOrigins();
+  scheduleHistorySave("origins");
 };
 
 const cookieMatchesHostname = (cookieDomain: string, hostname: string): boolean => {
@@ -4126,6 +4150,7 @@ const renderSettingsPageHtml = (): string => {
     startupHeading: "Przy starcie", startupDescription: "Wybierz, co ma się otworzyć po uruchomieniu przeglądarki. Zmiana działa od razu.",
     startupRestore: "Przywróć poprzednią sesję", startupRestoreDescription: "Otwiera karty z ostatniego uruchomienia; karty prywatne nigdy nie są zapisywane.",
     startupNewTab: "Otwórz nową kartę", startupNewTabDescription: "Zaczyna od pustej karty startowej.",
+    backgroundMode: "Działaj w tle po zamknięciu okna", backgroundModeDescription: "Zamknięcie okna tylko je ukrywa, a przeglądarka działa dalej (szybszy kolejny start). Ponowne uruchomienie MonoBrowser pokaże okno; zakończ całkowicie przez Ctrl+Q.",
   } : {
     title: "MonoBrowser — Settings", heading: "Settings", searchHeading: "Default search engine",
     searchDescription: "Choose the service used by the address bar and start page.",
@@ -4171,6 +4196,7 @@ const renderSettingsPageHtml = (): string => {
     startupHeading: "On startup", startupDescription: "Choose what opens when the browser starts. Changes apply immediately.",
     startupRestore: "Restore the previous session", startupRestoreDescription: "Reopens the tabs from the last run; private tabs are never saved.",
     startupNewTab: "Open a new tab", startupNewTabDescription: "Starts with an empty start page.",
+    backgroundMode: "Keep running in the background after closing the window", backgroundModeDescription: "Closing the window only hides it and the browser keeps running (faster next start). Launching MonoBrowser again shows the window; quit completely with Ctrl+Q.",
   };
   const copyJson = JSON.stringify(copy).replace(/</g, "\\u003c");
   const scriptStub = [
@@ -4352,6 +4378,7 @@ ${UI_BASE_END_CSS}
         <label class="engine"><input type="radio" name="startup-mode" value="restore"><span class="engine-body"><span class="engine-name"><i class="engine-mark"></i>${copy.startupRestore}</span><span class="engine-copy">${copy.startupRestoreDescription}</span></span></label>
         <label class="engine"><input type="radio" name="startup-mode" value="newtab"><span class="engine-body"><span class="engine-name"><i class="engine-mark"></i>${copy.startupNewTab}</span><span class="engine-copy">${copy.startupNewTabDescription}</span></span></label>
       </div>
+      <div class="field"><label class="checkbox-row" for="background-mode"><input id="background-mode" type="checkbox">${copy.backgroundMode}</label><p class="description">${copy.backgroundModeDescription}</p></div>
     </section>
   </section>
   <section id="panel-devices" class="panel" hidden>
@@ -4625,7 +4652,11 @@ ${UI_BASE_END_CSS}
   startupInputs.forEach((input) => input.addEventListener('change', async () => {
     if (input.checked) showStartup((await window.browserApi.setStartupSettings({ startupMode: input.value })).startupMode);
   }));
-  window.browserApi.getStartupSettings().then((settings) => showStartup(settings.startupMode)).catch(() => undefined);
+  const backgroundModeInput = document.getElementById('background-mode');
+  backgroundModeInput.addEventListener('change', async () => {
+    backgroundModeInput.checked = (await window.browserApi.setStartupSettings({ backgroundMode: backgroundModeInput.checked })).backgroundMode;
+  });
+  window.browserApi.getStartupSettings().then((settings) => { showStartup(settings.startupMode); backgroundModeInput.checked = settings.backgroundMode; }).catch(() => undefined);
 
   const toolbarBoxes = Array.from(document.querySelectorAll('input[data-toolbar-id]'));
   const showToolbarPins = (payload) => {
@@ -6631,7 +6662,47 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
 };
 
 const saveHistory = async (): Promise<void> => {
-  await writeJsonAtomically(historyFilePath, historyEntries);
+  await writeJsonAtomically(historyFilePath, historyEntries, false);
+};
+
+// Każde załadowanie strony zmienia historię i listę odwiedzonych originów – zapis łączymy (debounce), a przy zamknięciu
+// aplikacji (before-quit) zapisujemy synchronicznie to, co zostało.
+const HISTORY_SAVE_DEBOUNCE_MS = 1500;
+let historySaveTimer: NodeJS.Timeout | null = null;
+let historyDirty = false;
+let siteOriginsDirty = false;
+function scheduleHistorySave(which: "history" | "origins"): void {
+  if (which === "history") historyDirty = true;
+  else siteOriginsDirty = true;
+  if (historySaveTimer) return;
+  historySaveTimer = setTimeout(() => {
+    historySaveTimer = null;
+    const writes: Promise<void>[] = [];
+    if (historyDirty) { historyDirty = false; writes.push(saveHistory()); }
+    if (siteOriginsDirty) { siteOriginsDirty = false; writes.push(saveSiteOrigins()); }
+    for (const write of writes) write.catch((error) => console.error("Failed to save history:", error));
+  }, HISTORY_SAVE_DEBOUNCE_MS);
+}
+const flushHistorySync = (): void => {
+  if (historySaveTimer) {
+    clearTimeout(historySaveTimer);
+    historySaveTimer = null;
+  }
+  const pending: Array<[string, unknown]> = [];
+  if (historyDirty) pending.push([historyFilePath, historyEntries]);
+  if (siteOriginsDirty) pending.push([siteOriginsFilePath, siteOriginRecords]);
+  historyDirty = false;
+  siteOriginsDirty = false;
+  for (const [filePath, value] of pending) {
+    if (!filePath) continue;
+    try {
+      const temporaryPath = `${filePath}.${process.pid}.tmp`;
+      fsSync.writeFileSync(temporaryPath, JSON.stringify(value), "utf8");
+      fsSync.renameSync(temporaryPath, filePath);
+    } catch (error) {
+      console.error("Failed to flush history:", error);
+    }
+  }
 };
 
 const loadHistory = async (): Promise<void> => {
@@ -6666,12 +6737,13 @@ const appendHistory = async (url: string, title: string): Promise<void> => {
   };
 
   historyEntries = [entry, ...historyEntries].slice(0, MAX_HISTORY_ITEMS);
-  await saveHistory();
+  scheduleHistorySave("history");
   broadcastHistory();
 };
 
 const clearHistory = async (): Promise<void> => {
   historyEntries = [];
+  historyDirty = false;
   await saveHistory();
   broadcastHistory();
 };
@@ -9085,11 +9157,14 @@ const wireTabEvents = (tab: TabRecord, view: WebContentsView): void => {
       previewSourceStartedNavigation(tab.id, details.url);
     }
   });
+  // Pierwsze ładowanie lokalnej strony (start page, data:/file:) trwa kilka ms – pasek postępu (osobny proces HUD) niepotrzebny.
+  let initialLocalLoad = Boolean(tab.url) && isInternalPageUrl(tab.url);
   contents.on("did-start-loading", () => {
     updateTabFromWebContents(tab);
-    if (tab.id === activeTabId) startLoadProgress();
+    if (tab.id === activeTabId && !initialLocalLoad) startLoadProgress();
   });
   contents.on("did-stop-loading", () => {
+    initialLocalLoad = false;
     updateTabFromWebContents(tab);
     if (tab.id === activeTabId) finishLoadProgress();
   });
@@ -10211,9 +10286,19 @@ const registerIpc = (): void => {
   handleTrusted("workspaces:open-switcher", (_event, anchor: unknown) => openWorkspaceSwitcher(anchor));
   handleTrusted("workspaces:open-menu", (_event, id: unknown, anchor: unknown) => openWorkspaceMenu(id, anchor));
 
-  handleTrusted("tabs:get-state", () => {
-    return getTabsStatePayload();
+  handleTrusted("tabs:get-state", (event) => {
+    return tabsPayloadFor(event.sender, getTabsStatePayload(), true);
   });
+
+  // Startup of every shell instance (window + compact overlay): one invoke instead of six.
+  handleTrusted("shell:init", (event) => ({
+    tabs: tabsPayloadFor(event.sender, getTabsStatePayload(), true),
+    language: appLanguage,
+    layout: { ...layoutSettings },
+    extensions: buildExtensionToolbarInfo(),
+    toolbarPins: buildToolbarPinsPayload(),
+    share: handoff.shellState(),
+  }));
 
   handleTrusted("tabs:open-context-menu", (_event, tabId: unknown, anchor: unknown) => {
     if (typeof tabId !== "number" || !Number.isInteger(tabId)) return false;
@@ -11152,7 +11237,15 @@ const createMainWindow = async (
   });
   mainWindow.on("minimize", hideDownloadProgressView);
   mainWindow.on("restore", broadcastDownloadProgress);
-  mainWindow.on("close", () => {
+  mainWindow.on("close", (event) => {
+    // Tryb pracy w tle (opt-in): zamknięcie okna je tylko ukrywa; pełne zamknięcie przez app.quit() (Ctrl+Q, menu).
+    if (startupSettings.backgroundMode && !appQuitRequested && mainWindow && !mainWindow.isDestroyed()) {
+      event.preventDefault();
+      closePopup(false, false);
+      mainWindow.hide();
+      flushSessionSync();
+      return;
+    }
     // Stan kart zapisujemy zanim okno je zniszczy; później zapis jest wyłączony.
     flushSessionSync();
     sessionSavingEnabled = false;
@@ -11213,7 +11306,10 @@ const createMainWindow = async (
   mainWindow.setMenuBarVisibility(false);
 
   onProgress?.(58, "Loading app shell...");
-  await mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
+  // Powłoka ładuje się równolegle z odczytem sesji i tworzeniem pierwszej karty (renderer i tak pobiera stan
+  // przez IPC po starcie, a późniejsze zmiany dostaje przez broadcast); okno pokazujemy dopiero po jej załadowaniu.
+  const shellLoad = mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
+  shellLoad.catch(() => undefined);
   onProgress?.(79, "Opening first tab...");
   compactChrome?.setEnabled(layoutSettings.compactMode);
   const sessionLoad = pendingSessionLoad ?? loadSession();
@@ -11237,6 +11333,7 @@ const createMainWindow = async (
   }
   scheduleSessionSave();
   broadcastHistory();
+  await shellLoad;
 
   if (showImmediately && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.show();
@@ -11383,6 +11480,22 @@ const setupApplicationMenu = (): void => {
   Menu.setApplicationMenu(menu);
 };
 
+// Karty utworzone przed (odroczonym) startem rozszerzeń: zarejestruj je w bibliotece, a kartę sklepu Chrome przeładuj,
+// bo jej preload doszedł dopiero teraz.
+const adoptTabsIntoExtensions = (): void => {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  for (const tab of tabs.values()) {
+    const contents = tab.view?.webContents;
+    if (tab.internalKind || !contents || contents.isDestroyed()) continue;
+    extensionsAddTab(contents, window);
+    if (contents.getURL().startsWith("https://chromewebstore.google.com/")) contents.reload();
+  }
+  const active = getActiveTab();
+  const activeContents = active && !active.internalKind ? active.view?.webContents : null;
+  if (activeContents && !activeContents.isDestroyed()) extensionsSelectTab(activeContents);
+};
+
 const bootstrap = async (): Promise<void> => {
   app.setName("MonoBrowser");
   experimentalSettingsFilePath = path.join(app.getPath("userData"), "experimental-settings.json");
@@ -11419,12 +11532,8 @@ const bootstrap = async (): Promise<void> => {
     START_PAGE_BACKGROUND_FILE,
   );
 
-  await Promise.all([detectOnboarding(), loadStartPageBackgroundColor(), loadLanguage(), loadSearchSettings(), loadLayoutSettings(), loadToolbarPins(), loadGlanceSettings(), loadTabSleepSettings(), loadAdblockSettings(), loadAdblockExceptions(), loadExperimentalSettings(), loadStartupSettings(), loadAnimationSettings(), loadZoomStore()]);
-  applyExperimentalSettings();
-  startPageBackgroundColor = getThemeTokens().bg;
-  applyStartPageBackgroundColor();
-  nativeTheme.on("updated", () => { if (themeSettings.id === "default") applyThemeEverywhere(); });
-
+  // Dane użytkownika czytamy równolegle z ustawieniami (ścieżki są już ustawione); czekamy na nie niżej, przed
+  // pierwszym zapisem/odczytem, żeby nic nie nadpisało plików pustą listą.
   const persistentDataLoad = Promise.all([
     loadHistory(),
     loadBookmarks(),
@@ -11434,6 +11543,12 @@ const bootstrap = async (): Promise<void> => {
     loadNotesContent(),
     loadStats(),
   ]);
+
+  await Promise.all([detectOnboarding(), loadStartPageBackgroundColor(), loadLanguage(), loadSearchSettings(), loadLayoutSettings(), loadToolbarPins(), loadGlanceSettings(), loadTabSleepSettings(), loadAdblockSettings(), loadAdblockExceptions(), loadExperimentalSettings(), loadStartupSettings(), loadAnimationSettings(), loadZoomStore()]);
+  applyExperimentalSettings();
+  startPageBackgroundColor = getThemeTokens().bg;
+  applyStartPageBackgroundColor();
+  nativeTheme.on("updated", () => { if (themeSettings.id === "default") applyThemeEverywhere(); });
 
   if (SPLASH_ONLY_MODE) {
     // Podgląd samego ekranu powitalnego; przy zwykłym starcie splash nie jest już pokazywany,
@@ -11457,7 +11572,13 @@ const bootstrap = async (): Promise<void> => {
   await persistentDataLoad;
   registerDownloadHandling();
   initAdblocker();
-  await startExtensions({
+  // Silnik filtrów startuje od razu tylko, gdy odtwarzana jest karta WWW; w pozostałych przypadkach po pokazaniu okna.
+  const sessionForAdblock = pendingSessionLoad;
+  void sessionForAdblock?.then((previous) => {
+    const first = previous.tabs[previous.activeIndex]?.url ?? "";
+    if (startupSettings.startupMode === "restore" && isHttpUrl(first)) startAdblockerEngine();
+  }).catch(() => undefined);
+  const extensionsHost: ExtensionsHost = {
     createTab: (url, active, isPrivate) => {
       const id = createTab(url || DEFAULT_URL, active, isPrivate);
       return tabs.get(id)?.view?.webContents ?? null;
@@ -11483,7 +11604,12 @@ const bootstrap = async (): Promise<void> => {
       notifyExtensionsChanged();
       broadcastExtensionToolbar();
     },
-  });
+  };
+  // Biblioteki rozszerzeń (~20 ms require) i Web Store są potrzebne od razu tylko, gdy coś jest zainstalowane
+  // (rozszerzenia muszą być załadowane przed kartami). Bez rozszerzeń startują po pokazaniu okna.
+  const extensionsAtStartup = hasInstalledExtensions();
+  if (extensionsAtStartup) await startExtensions(extensionsHost);
+  else applyChromeUserAgent();
   startStatsTimer();
   startTabSleepTimer();
 
@@ -11491,12 +11617,19 @@ const bootstrap = async (): Promise<void> => {
 
   // Rzeczy niepotrzebne do pierwszego obrazu: po pokazaniu okna.
   setImmediate(() => {
+    startAdblockerEngine();
+    if (!extensionsAtStartup) {
+      void startExtensions(extensionsHost).then(adoptTabsIntoExtensions)
+        .catch((error) => console.error("Deferred extensions start failed:", error));
+    }
     setupApplicationMenu();
     scheduleAutoUpdateChecks();
     // Device handoff: the network listener only starts when the user enabled it.
     void handoff.init().catch((error) => console.warn("Handoff init failed:", error));
   });
 };
+
+let appQuitRequested = false;
 
 // Blokadę bierze start.ts przed załadowaniem tego modułu (main.js uruchomiony bezpośrednio prosi o nią sam).
 const hasSingleInstanceLock = app.hasSingleInstanceLock() || app.requestSingleInstanceLock();
@@ -11511,6 +11644,8 @@ if (!hasSingleInstanceLock) {
     if (mainWindow.isMinimized()) {
       mainWindow.restore();
     }
+    // Tryb pracy w tle: okno mogło zostać tylko ukryte.
+    if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
     const requestedUrl = argv.find((arg) => isHttpUrl(arg));
     openNewTab(requestedUrl);
@@ -11526,7 +11661,9 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("before-quit", () => {
+  appQuitRequested = true;
   handoff.shutdown();
+  flushHistorySync();
   flushSessionSync();
   flushZoomSync();
   if (statsDirty) {
@@ -11543,5 +11680,7 @@ app.on("window-all-closed", () => {
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) {
     void createMainWindow();
+  } else if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    mainWindow.show();
   }
 });
