@@ -354,6 +354,8 @@ const syncViewport = async (): Promise<void> => {
 };
 
 let lastViewportX = 0;
+/** Cancels the pending page-bounds update of a shrinking sidebar (see applyLayout). */
+let cancelDeferredViewportSync: (() => void) | null = null;
 const applyLayout = (): void => {
   document.body.classList.toggle("vertical", isVertical());
   document.body.classList.toggle("sidebar-right", isSidebarRight());
@@ -368,10 +370,32 @@ const applyLayout = (): void => {
   updateNewTabTitle();
   render();
   syncExtensionActions();
-  // A shrinking sidebar keeps the old page bounds until its width animation ends; a growing one claims its room at once.
+  // A shrinking sidebar keeps the old page bounds until its width animation ends (the page view sits above the shell,
+  // so growing it earlier would hide the animation); a growing one claims its room at once. The update follows the
+  // width transition's own end event, with a timer only as a fallback (e.g. the transition is interrupted).
   const nextX = isVertical() ? currentSidebarWidth() : 0; // inset of the page from its window edge
+  cancelDeferredViewportSync?.();
+  cancelDeferredViewportSync = null;
   if (isVertical() && animationsOn() && nextX < lastViewportX) {
-    window.setTimeout(() => void syncViewport(), animDurations().slow + 40);
+    let timer = 0;
+    const finish = (): void => {
+      window.clearTimeout(timer);
+      chromeBar.removeEventListener("transitionend", onEnd);
+      chromeBar.removeEventListener("transitioncancel", finish);
+      cancelDeferredViewportSync = null;
+      void syncViewport();
+    };
+    const onEnd = (event: TransitionEvent): void => {
+      if (event.target === chromeBar && event.propertyName === "width") finish();
+    };
+    chromeBar.addEventListener("transitionend", onEnd);
+    chromeBar.addEventListener("transitioncancel", finish);
+    timer = window.setTimeout(finish, animDurations().slow + 120);
+    cancelDeferredViewportSync = () => {
+      window.clearTimeout(timer);
+      chromeBar.removeEventListener("transitionend", onEnd);
+      chromeBar.removeEventListener("transitioncancel", finish);
+    };
   } else {
     void syncViewport();
   }
@@ -658,11 +682,21 @@ const tileLetterFor = (url: string, fallbackTitle: string): string => {
 // The tab strip is rebuilt on every state change, so enter/leave/active transitions are replayed
 // from small bookkeeping maps (negative delay keeps a running animation continuous across rebuilds).
 const EASE = "cubic-bezier(.22,1,.36,1)";
-const animDurations = (): { dur: number; slow: number; fast: number; shift: number; spring: string } => {
+type AnimDurations = { dur: number; slow: number; fast: number; shift: number; spring: string };
+// getComputedStyle is read once per theme / animation-settings change instead of on every render: the main process
+// applies both by rewriting the #mb-theme <style> element or toggling a class on <html>.
+let animDurationsCache: AnimDurations | null = null;
+const invalidateAnimDurations = (): void => { animDurationsCache = null; };
+new MutationObserver(invalidateAnimDurations).observe(document.head, { childList: true, subtree: true, characterData: true });
+new MutationObserver(invalidateAnimDurations).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", invalidateAnimDurations);
+const animDurations = (): AnimDurations => {
+  if (animDurationsCache) return animDurationsCache;
   const style = getComputedStyle(document.documentElement);
   const read = (name: string): number => parseFloat(style.getPropertyValue(name)) || 0;
   // --mb-spring is the entering curve (a little overshoot in "full", plain ease-out in "subtle").
-  return { dur: read("--mb-dur"), slow: read("--mb-dur-slow"), fast: read("--mb-dur-fast"), shift: read("--mb-shift"), spring: style.getPropertyValue("--mb-spring").trim() || EASE };
+  animDurationsCache = { dur: read("--mb-dur"), slow: read("--mb-dur-slow"), fast: read("--mb-dur-fast"), shift: read("--mb-shift"), spring: style.getPropertyValue("--mb-spring").trim() || EASE };
+  return animDurationsCache;
 };
 const animationsOn = (): boolean => animDurations().dur > 0;
 
@@ -700,6 +734,8 @@ const updateTabFade = (): void => {
 const tabButtons = new Map<number, HTMLElement>();
 /** Content signature of each button's children; the children are rebuilt only when it changes. */
 const tabSignatures = new Map<number, string>();
+/** Displayed title of each button, so a title change updates the text in place without rebuilding the children. */
+const tabTitles = new Map<number, string>();
 /** Running FLIP (`translate`) animations of reordered tabs; replaced by the next reorder. */
 const flipAnimations = new Map<number, Animation[]>();
 /** Pending cleanup of the inline `--ind-origin` of the two tabs of the last active-tab change. */
@@ -710,26 +746,27 @@ let lastTabOrderKey = "";
 let lastRenderVertical = false;
 let lastActiveIndex = -1;
 
-/** Style that collapses a tab to nothing along the strip axis (width in the horizontal strip and for pinned tiles, height in the sidebar list); the negative margin swallows the flex gap. */
-const collapsedTabStyle = (vertical: boolean): Keyframe =>
-  vertical
-    ? { height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", borderTopWidth: "0px", borderBottomWidth: "0px", marginBottom: "-1px" }
-    : { width: "0px", minWidth: "0px", flexBasis: "0px", paddingLeft: "0px", paddingRight: "0px", borderLeftWidth: "0px", borderRightWidth: "0px", marginRight: "-2px" };
-
-/** A closed tab keeps its element and collapses in place; its collapse is stacked on a still running enter animation, so it continues from wherever that was. */
+/**
+ * A closed tab keeps its element but leaves the flow at once (absolute, at its old box), so the neighbours glide into the
+ * gap with FLIP while the ghost fades and shrinks out. Only transform and opacity animate; its fade is stacked on a still
+ * running enter animation, so it continues from wherever that was.
+ */
 const retireTabButton = (button: HTMLElement, dur: number): void => {
   const vertical = isVertical() && !button.classList.contains("pinned");
+  // The layout box (offset*) ignores running transforms; the lists are positioned, so these are relative to them.
+  const box = { left: button.offsetLeft, top: button.offsetTop, width: button.offsetWidth, height: button.offsetHeight };
   button.classList.add("tab-ghost");
   button.classList.remove("active");
   button.removeAttribute("data-tab-id");
   button.setAttribute("aria-hidden", "true");
-  button.style.cssText = "pointer-events:none;transition:none";
+  button.style.cssText = `pointer-events:none;transition:none;position:absolute;margin:0;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;z-index:0`;
   button.tabIndex = -1;
   button.draggable = false;
   if (document.activeElement && button.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
   tabGhosts.add(button);
   const done = (): void => { button.remove(); tabGhosts.delete(button); };
-  button.animate([{ opacity: 0, ...collapsedTabStyle(vertical) }], { duration: dur, easing: EASE, fill: "forwards" }).addEventListener("finish", done);
+  const out = vertical ? `translateX(${isSidebarRight() ? "" : "-"}${animDurations().shift}px)` : "scale(.96)";
+  button.animate([{ opacity: 0, transform: out }], { duration: dur, easing: EASE, fill: "forwards" }).addEventListener("finish", done);
 };
 
 const createTabButton = (id: number): HTMLElement => {
@@ -792,6 +829,10 @@ const createTabButton = (id: number): HTMLElement => {
   });
   return button;
 };
+
+/** Text shown in a tab: the page title, or the localized "New Tab" for empty / default titles. */
+const tabDisplayTitle = (tab: TabState, copy: (typeof translations)[AppLanguage]): string =>
+  !tab.title || tab.title === "New Tab" || tab.title === "Nowa karta" ? copy.newTab : tab.title;
 
 /** Everything inside a tab button except its state classes (spinner, icon, letter, status icons, audio badge, title, close). */
 const fillTabButton = (button: HTMLElement, tab: TabState, copy: (typeof translations)[AppLanguage], now: number): void => {
@@ -861,9 +902,7 @@ const fillTabButton = (button: HTMLElement, tab: TabState, copy: (typeof transla
 
   const title = document.createElement("span");
   title.className = "tab-title";
-  title.textContent = !tab.title || tab.title === "New Tab" || tab.title === "Nowa karta"
-    ? copy.newTab
-    : tab.title;
+  title.textContent = tabDisplayTitle(tab, copy);
 
   // Icon-only modes (pinned, collapsed sidebar) show the first letter when there is no favicon.
   const letter = document.createElement("span");
@@ -916,9 +955,10 @@ const renderTabs = (): void => {
   // all changes (one layout each), and every moved tab glides from the former to the latter (FLIP). This also works
   // while other tabs enter or leave: both reads include the running animations.
   const orderKey = state.tabs.map((tab) => `${tab.id}${tab.isPinned ? "p" : ""}`).join(",");
-  const sameTabs = state.tabs.length === tabButtons.size && state.tabs.every((tab) => tabButtons.has(tab.id));
+  // Opening or closing a tab shifts its neighbours the same way, so a changed set of tabs is animated like a reorder.
+  const setChanged = state.tabs.length !== tabButtons.size || state.tabs.some((tab) => !tabButtons.has(tab.id));
   let flipFrom: Map<number, DOMRect> | null = null;
-  if (animate && sameTabs && orderKey !== lastTabOrderKey && vertical === lastRenderVertical) {
+  if (animate && (setChanged || orderKey !== lastTabOrderKey) && vertical === lastRenderVertical) {
     flipFrom = new Map();
     for (const [id, button] of tabButtons) flipFrom.set(id, button.getBoundingClientRect());
     for (const anims of flipAnimations.values()) anims.forEach((anim) => anim.cancel());
@@ -936,6 +976,7 @@ const renderTabs = (): void => {
     if (present.has(id)) continue;
     tabButtons.delete(id);
     tabSignatures.delete(id);
+    tabTitles.delete(id);
     window.clearTimeout(indicatorTimers.get(id));
     indicatorTimers.delete(id);
     flipAnimations.get(id)?.forEach((anim) => anim.cancel());
@@ -993,21 +1034,31 @@ const renderTabs = (): void => {
     const title = tab.isSleeping ? `${tab.title || tab.url} — ${copy.sleeping}` : (tab.title || tab.url);
     const fullTitle = tab.isPrivate ? `${title} — ${copy.privateTab}` : title;
     if (button.title !== fullTitle) button.title = fullTitle;
-    const signature = [state.language, tab.title, tab.url, tab.favicon ?? "", tab.isPrivate, tab.isSleeping, tab.keepAwake, tab.isPinned, tab.isAudible, tab.isMuted].join("\u0001");
+    // The title is not part of the signature: a title change only updates the text nodes in place (below).
+    const signature = [state.language, tab.url, tab.favicon ?? "", tab.isPrivate, tab.isSleeping, tab.keepAwake, tab.isPinned, tab.isAudible, tab.isMuted].join("\u0001");
     if (tabSignatures.get(tab.id) !== signature) {
       tabSignatures.set(tab.id, signature);
       fillTabButton(button, tab, copy, now);
+      tabTitles.set(tab.id, tabDisplayTitle(tab, copy));
+    } else {
+      const displayTitle = tabDisplayTitle(tab, copy);
+      if (tabTitles.get(tab.id) !== displayTitle) {
+        tabTitles.set(tab.id, displayTitle);
+        const titleElement = button.querySelector(".tab-title");
+        const letterElement = button.querySelector(".tab-letter");
+        if (titleElement) titleElement.textContent = displayTitle;
+        if (letterElement) letterElement.textContent = tileLetterFor(tab.url, displayTitle);
+      }
     }
     (vertical && tab.isPinned ? wanted.pinned : wanted.list).push(button);
   });
   placeTabButtons(pinnedContainer, wanted.pinned);
   placeTabButtons(tabsContainer, wanted.list);
 
-  // A new tab grows into its slot (width in the strip, height in the sidebar) while it fades/slides in.
+  // A new tab takes its slot at once (the neighbours glide aside with FLIP below) while it fades/slides in.
   for (const { button, sideways } of entering) {
     const from = sideways ? `translateX(${isSidebarRight() ? shift : -shift}px)` : "translateY(-4px) scale(.96)";
     button.animate([{ opacity: 0, transform: from }, { opacity: 1, transform: "none" }], { duration: dur, easing: spring, fill: "backwards" });
-    button.animate([{ ...collapsedTabStyle(sideways), offset: 0 }], { duration: slow, easing: EASE, fill: "backwards" });
   }
   // Pinning / unpinning in the strip: the tile animates its width from the old size (neighbours follow through the layout).
   for (const { button, width } of resized) {
@@ -1064,13 +1115,18 @@ const workspacePopupAnchor = (element: HTMLElement, event?: MouseEvent): PopupAn
 };
 
 let renderedWorkspaceId: string | null = null;
+let renderedSwitchIcon: string | null = null;
+let renderedWorkspaceListKey = "";
 const renderWorkspaces = (): void => {
   const copy = translations[state.language];
   const current = state.workspaces.find((workspace) => workspace.id === state.currentWorkspaceId) ?? state.workspaces[0];
   if (!current) return;
   document.body.dataset.workspace = current.id;
   chromeBar.style.setProperty("--ws-accent", current.colorCss ?? "transparent");
-  setWorkspaceGlyph(wsSwitchIcon, current.icon);
+  if (renderedSwitchIcon !== current.icon) {
+    renderedSwitchIcon = current.icon;
+    setWorkspaceGlyph(wsSwitchIcon, current.icon);
+  }
   wsSwitch.title = `${copy.workspace}: ${current.name}`;
   wsSwitch.setAttribute("aria-label", wsSwitch.title);
 
@@ -1087,6 +1143,10 @@ const renderWorkspaces = (): void => {
   }
   renderedWorkspaceId = current.id;
 
+  // The icon row is rebuilt only when what it shows changes (not on every tabs:state broadcast).
+  const workspaceListKey = JSON.stringify([current.id, state.workspaces.map((workspace) => [workspace.id, workspace.icon, workspace.name, workspace.colorCss ?? null])]);
+  if (workspaceListKey === renderedWorkspaceListKey) return;
+  renderedWorkspaceListKey = workspaceListKey;
   wsList.replaceChildren(...state.workspaces.map((workspace, index) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -1500,8 +1560,14 @@ const wireEvents = (): void => {
   }, { passive: true });
 
   tabScroll.addEventListener("scroll", updateTabFade, { passive: true });
-  new ResizeObserver(updateTabFade).observe(tabScroll);
-  new ResizeObserver(updateTabFade).observe(tabsContainer);
+  // Size changes during a tab animation fire every frame: coalesce them to one fade update per frame.
+  let tabFadeFrame = 0;
+  const scheduleTabFade = (): void => {
+    if (tabFadeFrame) return;
+    tabFadeFrame = requestAnimationFrame(() => { tabFadeFrame = 0; updateTabFade(); });
+  };
+  new ResizeObserver(scheduleTabFade).observe(tabScroll);
+  new ResizeObserver(scheduleTabFade).observe(tabsContainer);
   tabScroll.addEventListener("wheel", (event) => {
     if (!isVertical() && event.deltaY !== 0 && !event.shiftKey) {
       tabScroll.scrollLeft += event.deltaY * 1.5;
