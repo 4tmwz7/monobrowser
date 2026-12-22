@@ -101,7 +101,7 @@ test("codec and ids", () => {
 });
 
 test("a damaged file is renamed aside, not overwritten", async () => {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), ".local/temporary/hl-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hl-"));
   const file = path.join(dir, "highlights.json");
   assert.equal(await loadFileOrQuarantine(file, decodeHighlights), null);
   await fs.writeFile(file, "{broken");

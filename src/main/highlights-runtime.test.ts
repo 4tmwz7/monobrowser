@@ -7,7 +7,7 @@ import type { FeatureHost, HostTab } from "./feature-host.js";
 import { createHighlightsRuntime } from "./highlights-runtime.js";
 
 test("highlight, mirror into a note, remove; nothing for private tabs or plain pages", async () => {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), ".local/temporary/hlr-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hlr-"));
   const scripts: string[] = [];
   let hit = "";
   const contents = {

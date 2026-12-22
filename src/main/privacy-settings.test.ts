@@ -21,9 +21,7 @@ test("rewrite is GET only and idempotent", () => {
 });
 
 test("damaged files are moved aside", (t) => {
-  const base = path.join(os.homedir(), ".local/temporary/monobrowser");
-  fs.mkdirSync(base, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(base, "a-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monobrowser-privacy-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, "x.json");
   assert.deepEqual(readJsonFile(file), { value: null, writable: true });

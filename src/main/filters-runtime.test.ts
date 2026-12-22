@@ -7,7 +7,7 @@ import type { FeatureHost } from "./feature-host.js";
 import { createFiltersRuntime } from "./filters-runtime.js";
 
 test("rules and lists are stored, combined and rebuilt without refetching", async () => {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), ".local/temporary/flt-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "flt-"));
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const host = {
     language: () => "en", dataPath: (n: string) => path.join(dir, n), pushToPage: () => undefined,

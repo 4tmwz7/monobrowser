@@ -7,7 +7,7 @@ import { createArchiveRuntime } from "./archive-runtime.js";
 import type { FeatureHost, HostTab } from "./feature-host.js";
 
 test("the entry is on disk before the tab closes; a failed write keeps the tab", async () => {
-  const dir = await fs.mkdtemp(path.join(os.homedir(), ".local/temporary/arc-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "arc-"));
   const file = path.join(dir, "tab-archive.json");
   const closed: number[] = [];
   const tab = { id: 1, url: "https://a.com/", title: "A", isPrivate: false, isPinned: false, keepAwake: false, isAudible: false, lastActiveAt: 1 } as unknown as HostTab;
