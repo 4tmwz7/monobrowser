@@ -106,7 +106,24 @@ export const buildAuthRequest = (input: AuthPromptInput): PromptRequest => {
   };
 };
 
-export const buildPermissionRequest = (lang: PromptLang, tabId: number | null, origin: string, action: string): PromptRequest => {
+/** How long the choice lasts: stored on disk, until the app closes, or until the last private tab closes. */
+export type PermissionLifetime = "stored" | "session" | "private";
+const LIFETIME: Record<PromptLang, Record<PermissionLifetime, string>> = {
+  pl: {
+    stored: "Decyzja zostanie zapamiętana. Zmienisz ją w informacjach o stronie lub w ustawieniach.",
+    session: "Decyzja obowiązuje do zamknięcia aplikacji.",
+    private: "Decyzja obowiązuje do zamknięcia kart prywatnych.",
+  },
+  en: {
+    stored: "Your choice is remembered. Change it in the page information or in settings.",
+    session: "Your choice lasts until the app is closed.",
+    private: "Your choice lasts until the private tabs are closed.",
+  },
+};
+
+export const buildPermissionRequest = (
+  lang: PromptLang, tabId: number | null, origin: string, action: string, lifetime: PermissionLifetime = "session",
+): PromptRequest => {
   const pl = lang === "pl";
   return {
     kind: "permission",
@@ -114,7 +131,7 @@ export const buildPermissionRequest = (lang: PromptLang, tabId: number | null, o
     title: pl ? "Uprawnienia witryny" : "Site permission",
     lines: [
       { text: pl ? `${hostOf(origin)} chce ${action}.` : `${hostOf(origin)} wants to ${action}.`, style: "strong" },
-      { text: pl ? "Decyzja obowiązuje do zamknięcia aplikacji." : "Your choice lasts until the app is closed.", style: "muted" },
+      { text: LIFETIME[lang][lifetime], style: "muted" },
     ],
     primary: pl ? "Zezwól" : "Allow",
     secondary: pl ? "Zablokuj" : "Block",

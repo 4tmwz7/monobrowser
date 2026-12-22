@@ -1,14 +1,11 @@
 # MonoBrowser
 
-> [!NOTE]
-> **Maintenance status:** Active development is now focused on [MonoBrowser for Android](https://github.com/4tmwz7/monobrowser-mobile). This desktop (PC) version will be updated rarely, if ever.
-
-MonoBrowser is a small desktop browser for Windows and Linux, built with Electron, TypeScript, and esbuild. The latest stable release is [v0.7.6](https://github.com/4tmwz7/monobrowser/releases/tag/v0.7.6).
+MonoBrowser is a small desktop browser for Windows and Linux, built with Electron, TypeScript, and esbuild. The latest stable release is [v0.8.0](https://github.com/4tmwz7/monobrowser/releases/tag/v0.8.0).
 
 ## Download
 
-- [Windows x64 installer](https://github.com/4tmwz7/monobrowser/releases/download/v0.7.6/MonoBrowser-Setup-0.7.6.exe)
-- [Linux x64 AppImage](https://github.com/4tmwz7/monobrowser/releases/download/v0.7.6/MonoBrowser-0.7.6-x86_64.AppImage)
+- [Windows x64 installer](https://github.com/4tmwz7/monobrowser/releases/download/v0.8.0/MonoBrowser-Setup-0.8.0.exe)
+- [Linux x64 AppImage](https://github.com/4tmwz7/monobrowser/releases/download/v0.8.0/MonoBrowser-0.8.0-x86_64.AppImage)
 
 ## System requirements
 
@@ -44,10 +41,20 @@ Notes:
 - Extensions that need APIs MonoBrowser doesn't support are marked "Limited compatibility"; keyboard shortcuts defined by extensions are not supported yet.
 - When a working content blocker extension (uBlock Origin Lite, AdGuard, …) is installed, the built-in ad blocker steps aside until the extension is disabled or removed.
 
-## Bookmarks and tabs
+## Address bar, privacy and content blocking
 
-- Import bookmarks from HTML (Netscape format used by Chrome, Firefox, Edge) or JSON, and export to HTML or JSON, from the menu under Bookmarks.
-- Drag tabs to reorder them; pinned and unpinned tabs are reordered within their own group.
+- **Address bar suggestions:** typing shows matching bookmarks, history, open tabs ("Switch to tab"), and search shortcuts (`w`, `yt`, `g`, `ddg`, `gh`, `maps`, `a`, `tr`, plus `!bang` at the start or end). Custom shortcuts can be edited in Settings.
+- **Tracking parameter stripping & HTTPS-only mode:** strips common tracking query parameters on navigation and optionally upgrades `http://` navigations to `https://` with an explicit per-host "Continue with HTTP" fallback (local/LAN hosts are left untouched).
+- **Per-site permissions & "This site" panel:** camera/microphone, location, notifications, clipboard-read and idle-detection decisions are remembered per origin and can be changed any time from the "This site" panel or Settings.
+- **Custom filters & element picker:** add custom filter list URLs or user rules in Settings, and hide annoying page elements directly with the visual element picker (command palette or "This site" panel).
+
+## Bookmarks, reading, notes and sync
+
+- **Bookmark folders & manager:** organize bookmarks in nested folders on `monobrowser://bookmarks` and in the navigation menu; import/export HTML (Netscape format) or JSON.
+- **Reader view & reading list:** switch articles into a distraction-free reader view or save pages to `monobrowser://reading-list` for offline reading.
+- **Highlights & Markdown notebook:** highlight text on web pages from the context menu (restored on reload and saved as quoted notes) and manage Markdown notes with `#tags` in the side panel or on `monobrowser://notes`.
+- **File-based sync:** keep bookmarks, reading list and notes in sync across devices (including [MonoBrowser for Android](https://github.com/4tmwz7/monobrowser-mobile)) through a single `monobrowser-sync.json` file in any synced folder. Format and merge rules: [`docs/sync-format.md`](docs/sync-format.md).
+- **Tabs, previews and archive:** drag tabs to reorder them; hover a tab to preview its title and thumbnail; archive idle or selected tabs to `monobrowser://archive` and reopen them later.
 - The vertical tab sidebar can sit on the left or right edge of the window (Settings → Browsing → Tab bar side).
 - "Never sleep this tab" in the tab menu excludes a tab from automatic sleeping and the RAM limiter.
 - Links opened with a middle click open in a background tab.
@@ -89,7 +96,7 @@ See `THIRD-PARTY-NOTICES.md` for the copyright notices.
 
 - Windows installers are not code-signed, so SmartScreen may show a warning on first run.
 - The Linux AppImage is not signed; verify downloads against the checksums in `latest-linux.yml`.
-- Camera, microphone, location, notifications, and clipboard-read requests from sites are blocked unless you allow them in a prompt; the choice lasts until the app is closed.
+- Camera, microphone, location, notifications, clipboard-read, and idle-detection requests from sites are blocked unless you allow them; decisions are saved per origin and can be changed in the "This site" panel or Settings.
 - Only one MonoBrowser instance runs at a time; launching it again focuses the existing window (or shows it again in background mode).
 
 ## Keyboard shortcuts

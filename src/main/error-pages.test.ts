@@ -88,3 +88,11 @@ test("error page headings use the display font when it is provided", async () =>
   assert.match(html, /font-src data:/);
   setErrorPageFontDataUrl(() => "");
 });
+
+test("the HTTP way out appears only when HTTPS-only caused the failure", () => {
+  assert.doesNotMatch(render({ code: -102 }), /id="http"/);
+  const html = render({ code: -102, httpFallback: true });
+  assert.match(html, /id="http"[^>]*>Continue with HTTP</);
+  const nonce = /var nonce = "([0-9a-f]+)"/.exec(html)![1];
+  assert.equal(parseErrorPageMessage(`MBERR|${nonce}|http`), "http");
+});

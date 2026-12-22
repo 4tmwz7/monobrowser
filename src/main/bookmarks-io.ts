@@ -2,6 +2,8 @@ export type PortableBookmark = {
   url: string;
   title: string;
   createdAt?: string;
+  /** Folder path from the top level (as mobile writes it); absent or empty = top level. */
+  folder?: string[];
 };
 
 const escapeHtml = (value: string): string =>
@@ -25,13 +27,37 @@ const decodeEntities = (value: string): string =>
       : match;
   });
 
-/** Eksport w formacie Netscape Bookmark File (czytają go wszystkie popularne przeglądarki). */
+type FolderNode = { items: PortableBookmark[]; children: Map<string, FolderNode> };
+
+const anchor = (bookmark: PortableBookmark, indent: string): string => {
+  const time = bookmark.createdAt ? Math.floor(Date.parse(bookmark.createdAt) / 1000) : NaN;
+  const addDate = Number.isFinite(time) ? ` ADD_DATE="${time}"` : "";
+  return `${indent}<DT><A HREF="${escapeHtml(bookmark.url)}"${addDate}>${escapeHtml(bookmark.title || bookmark.url)}</A>`;
+};
+
+/** Eksport w formacie Netscape Bookmark File (czytają go wszystkie popularne przeglądarki). Foldery to zagnieżdżone DL. */
 export const exportBookmarksHtml = (bookmarks: PortableBookmark[]): string => {
-  const rows = bookmarks.map((bookmark) => {
-    const time = bookmark.createdAt ? Math.floor(Date.parse(bookmark.createdAt) / 1000) : NaN;
-    const addDate = Number.isFinite(time) ? ` ADD_DATE="${time}"` : "";
-    return `    <DT><A HREF="${escapeHtml(bookmark.url)}"${addDate}>${escapeHtml(bookmark.title || bookmark.url)}</A>`;
-  });
+  const root: FolderNode = { items: [], children: new Map() };
+  for (const bookmark of bookmarks) {
+    let node = root;
+    for (const name of bookmark.folder ?? []) {
+      let child = node.children.get(name);
+      if (!child) node.children.set(name, (child = { items: [], children: new Map() }));
+      node = child;
+    }
+    node.items.push(bookmark);
+  }
+  const rows: string[] = [];
+  const emit = (node: FolderNode, level: number): void => {
+    const indent = "    ".repeat(level);
+    for (const item of node.items) rows.push(anchor(item, indent));
+    for (const [name, child] of node.children) {
+      rows.push(`${indent}<DT><H3>${escapeHtml(name)}</H3>`, `${indent}<DL><p>`);
+      emit(child, level + 1);
+      rows.push(`${indent}</DL><p>`);
+    }
+  };
+  emit(root, 1);
 
   return [
     "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
@@ -47,10 +73,15 @@ export const exportBookmarksHtml = (bookmarks: PortableBookmark[]): string => {
 
 export const exportBookmarksJson = (bookmarks: PortableBookmark[]): string =>
   JSON.stringify(
-    bookmarks.map(({ url, title, createdAt }) => ({ url, title, createdAt })),
+    bookmarks.map(({ url, title, createdAt, folder }) => ({ url, title, createdAt, folder: folder?.length ? folder : undefined })),
     null,
     2,
   );
+
+const folderOf = (value: unknown): { folder?: string[] } => {
+  const folder = Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : [];
+  return folder.length ? { folder } : {};
+};
 
 const parseJsonBookmarks = (text: string): PortableBookmark[] => {
   const result: PortableBookmark[] = [];
@@ -68,6 +99,7 @@ const parseJsonBookmarks = (text: string): PortableBookmark[] => {
         url: record.url,
         title: typeof record.title === "string" ? record.title : typeof record.name === "string" ? record.name : "",
         createdAt: typeof record.createdAt === "string" ? record.createdAt : undefined,
+        ...folderOf(record.folder),
       });
     }
     // Obsługa zagnieżdżonych struktur (np. drzewo zakładek Chromium).
@@ -83,24 +115,37 @@ const parseJsonBookmarks = (text: string): PortableBookmark[] => {
 
 const parseHtmlBookmarks = (text: string): PortableBookmark[] => {
   const result: PortableBookmark[] = [];
-  const anchorPattern = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
-  for (const match of text.matchAll(anchorPattern)) {
-    const attributes = match[1];
-    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attributes);
-    const url = decodeEntities((href?.[1] ?? href?.[2] ?? "").trim());
-    if (!url) {
-      continue;
+  const stack: string[] = []; // one entry per open <DL>: its folder name ("" = unnamed)
+  let pending = "";
+  const token = /<h3\b[^>]*>([\s\S]*?)<\/h3>|<dl\b[^>]*>|<\/dl\s*>|<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  for (const match of text.matchAll(token)) {
+    const tag = match[0].slice(0, 4).toLowerCase();
+    if (tag.startsWith("<h3")) {
+      pending = decodeEntities(match[1].replace(/<[^>]*>/g, "")).trim();
+    } else if (tag.startsWith("<dl")) {
+      stack.push(pending);
+      pending = "";
+    } else if (tag.startsWith("</dl")) {
+      stack.pop();
+    } else {
+      const attributes = match[2];
+      const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attributes);
+      const url = decodeEntities((href?.[1] ?? href?.[2] ?? "").trim());
+      if (!url) {
+        continue;
+      }
+      const addDate = /\badd_date\s*=\s*"?(\d+)"?/i.exec(attributes);
+      const seconds = addDate ? Number.parseInt(addDate[1], 10) : NaN;
+      const createdAt = Number.isFinite(seconds) && seconds > 0 && seconds < 8.64e12 / 1000
+        ? new Date(seconds * 1000).toISOString()
+        : undefined;
+      result.push({
+        url,
+        title: decodeEntities(match[3].replace(/<[^>]*>/g, "")).trim(),
+        createdAt,
+        ...folderOf(stack.filter((name) => name !== "")),
+      });
     }
-    const addDate = /\badd_date\s*=\s*"?(\d+)"?/i.exec(attributes);
-    const seconds = addDate ? Number.parseInt(addDate[1], 10) : NaN;
-    const createdAt = Number.isFinite(seconds) && seconds > 0 && seconds < 8.64e12 / 1000
-      ? new Date(seconds * 1000).toISOString()
-      : undefined;
-    result.push({
-      url,
-      title: decodeEntities(match[2].replace(/<[^>]*>/g, "")).trim(),
-      createdAt,
-    });
   }
   return result;
 };

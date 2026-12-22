@@ -10,7 +10,7 @@ export type ErrorKind =
   | "offline" | "dns" | "refused" | "timeout" | "reset" | "unreachable" | "tls"
   | "cert" | "redirects" | "blocked" | "invalid-url" | "file" | "empty" | "generic";
 
-export type ErrorAction = "retry" | "back" | "proceed";
+export type ErrorAction = "retry" | "back" | "proceed" | "http";
 
 export type CertInfo = {
   errorName: string;
@@ -102,6 +102,8 @@ const UI: Record<ErrorLang, Record<string, string>> = {
     back: "Wróć do bezpieczeństwa",
     advanced: "Zaawansowane",
     proceed: "Przejdź mimo to (niebezpieczne)",
+    http: "Kontynuuj przez HTTP",
+    httpNote: "Tryb „tylko HTTPS” zmienił adres na bezpieczny, ale strona nie odpowiada przez HTTPS. Połączenie HTTP nie jest szyfrowane: inni w sieci mogą je podejrzeć. Wyjątek obowiązuje do zamknięcia aplikacji.",
     proceedNote: "Wyjątek obowiązuje tylko dla tego hosta i tylko do zamknięcia aplikacji.",
     code: "Kod błędu",
     address: "Adres",
@@ -120,6 +122,8 @@ const UI: Record<ErrorLang, Record<string, string>> = {
     back: "Back to safety",
     advanced: "Advanced",
     proceed: "Proceed anyway (unsafe)",
+    http: "Continue with HTTP",
+    httpNote: "HTTPS-only mode switched to the secure address, but the site does not answer over HTTPS. An HTTP connection is not encrypted: others on the network can read it. The exception lasts until the app is closed.",
     proceedNote: "The exception applies to this host only and lasts until the app is closed.",
     code: "Error code",
     address: "Address",
@@ -153,6 +157,8 @@ export type ErrorPageOptions = {
   errorName: string;
   online: boolean;
   cert?: CertInfo | null;
+  /** HTTPS-only turned this http address into https and that failed: offer the original. */
+  httpFallback?: boolean;
 };
 
 export const renderErrorPageHtml = (options: ErrorPageOptions): string => {
@@ -226,7 +232,9 @@ export const renderErrorPageHtml = (options: ErrorPageOptions): string => {
   ${tips.length ? `<p class="muted" style="margin-bottom:6px">${escapeHtml(ui.tips)}:</p><ul>${tips.map((tip) => `<li>${escapeHtml(tip)}</li>`).join("")}</ul>` : ""}
   <div class="actions">
     <button id="primary" class="primary" type="button" autofocus>${escapeHtml(isCert ? ui.back : ui.retry)}</button>
+    ${options.httpFallback ? `<button id="http" class="danger" type="button">${escapeHtml(ui.http)}</button>` : ""}
   </div>
+  ${options.httpFallback ? `<p class="muted" style="margin-top:14px">${escapeHtml(ui.httpNote)}</p>` : ""}
   ${isCert ? `<details><summary>${escapeHtml(ui.advanced)}</summary>
     <table>${certRows}</table>
     <p class="muted">${escapeHtml(ui.proceedNote)}</p>
@@ -241,6 +249,8 @@ export const renderErrorPageHtml = (options: ErrorPageOptions): string => {
     document.getElementById("primary").addEventListener("click", function () { send(${JSON.stringify(isCert ? "back" : "retry")}); });
     var proceed = document.getElementById("proceed");
     if (proceed) proceed.addEventListener("click", function () { send("proceed"); });
+    var http = document.getElementById("http");
+    if (http) http.addEventListener("click", function () { send("http"); });
     ${showAutoRetry ? 'window.addEventListener("online", function () { send("retry"); });' : ""}
     document.addEventListener("keydown", function (event) {
       if (event.key === "F5") { event.preventDefault(); send(${JSON.stringify(isCert ? "back" : "retry")}); }
@@ -256,6 +266,6 @@ export const parseErrorPageMessage = (message: unknown, nonce: string = NONCE): 
   if (typeof message !== "string") return null;
   const parts = message.split("|");
   if (parts.length !== 3 || parts[0] !== "MBERR" || parts[1] !== nonce) return null;
-  return parts[2] === "retry" || parts[2] === "back" || parts[2] === "proceed" ? parts[2] : null;
+  return parts[2] === "retry" || parts[2] === "back" || parts[2] === "proceed" || parts[2] === "http" ? parts[2] : null;
 };
 

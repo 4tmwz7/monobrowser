@@ -95,6 +95,10 @@ export type ErrorPageHost = {
   onChanged: () => void;
   /** The error page of this tab was committed (the owner may move focus to the address bar so a fix can be typed at once). */
   onShown?: () => void;
+  /** HTTPS-only: the http address to offer when the upgraded one failed, else null. */
+  httpFallback?: (failedUrl: string, code: number) => string | null;
+  /** The user chose HTTP for this host. */
+  allowHttp?: (host: string) => void;
 };
 
 type PendingRetry = { index: number; dataUrl: string };
@@ -111,6 +115,8 @@ export const wireErrorPages = (contents: WebContents, initialHost: ErrorPageHost
   const holder = { host: initialHost };
   wiredErrorPages.set(contents, holder);
   let pendingRetry: PendingRetry | null = null;
+  /** The http address the error page on screen offers. */
+  let fallback: { dataUrl: string; httpUrl: string } | null = null;
   let handling = false;
 
   const history = () => contents.navigationHistory;
@@ -161,6 +167,7 @@ export const wireErrorPages = (contents: WebContents, initialHost: ErrorPageHost
     pendingRetry = null;
     const errorName = _description || "ERR_FAILED";
     const info = isCertErrorCode(code) ? recentCertErrors.get(hostOf(validatedUrl)) ?? null : null;
+    const httpUrl = holder.host.httpFallback?.(validatedUrl, code) ?? null;
     const html = renderErrorPageHtml({
       lang: holder.host.getLanguage(),
       url: validatedUrl,
@@ -168,8 +175,10 @@ export const wireErrorPages = (contents: WebContents, initialHost: ErrorPageHost
       errorName: info?.errorName || errorName,
       online: net.isOnline(),
       cert: info,
+      httpFallback: httpUrl !== null,
     });
     const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+    fallback = httpUrl === null ? null : { dataUrl, httpUrl };
     registerErrorPage(dataUrl, validatedUrl);
 
     const onCommitted = (_e: unknown, url: string): void => {
@@ -198,6 +207,10 @@ export const wireErrorPages = (contents: WebContents, initialHost: ErrorPageHost
     if (!failed) return;
     if (action === "retry") {
       retry(failed);
+    } else if (action === "http") {
+      if (fallback?.dataUrl !== contents.getURL()) return;
+      holder.host.allowHttp?.(hostOf(fallback.httpUrl));
+      retry(fallback.httpUrl);
     } else if (action === "back") {
       holder.host.goBackOrHome();
     } else if (action === "proceed") {

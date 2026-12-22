@@ -138,7 +138,23 @@ const resolveFavicons = (payload: TabsStatePayload): TabsStatePayload => {
   return payload;
 };
 
+// Channels of the feature modules (see feature-host.ts): one generic bridge instead of a wrapper per call. The main process
+// validates every sender and argument; the prefix list only keeps the bridge from reaching unrelated channels.
+const FEATURE_CHANNEL = /^(?:suggest|shortcuts|privacy|permissions|bookmarks|sync|reader|reading|notebook|highlights|filters|picker|archive|previews):[a-z][a-z-]{0,40}$/;
+const feature = {
+  invoke: (channel: string, ...args: unknown[]): Promise<unknown> =>
+    FEATURE_CHANNEL.test(channel) ? ipcRenderer.invoke(channel, ...args) : Promise.reject(new Error("Unknown channel")),
+  send: (channel: string, ...args: unknown[]): void => { if (FEATURE_CHANNEL.test(channel)) ipcRenderer.send(channel, ...args); },
+  on: (channel: string, callback: (data: unknown) => void): (() => void) => {
+    if (!FEATURE_CHANNEL.test(channel)) return () => undefined;
+    const listener = (_event: Electron.IpcRendererEvent, data: unknown) => callback(data);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
+};
+
 const browserApi = {
+  feature,
   createTab: (initialUrl?: string): Promise<number> =>
     ipcRenderer.invoke("tabs:create", initialUrl),
   closeTab: (tabId: number): Promise<boolean> =>
@@ -300,9 +316,6 @@ const browserApi = {
   showNotesWindow: (): Promise<boolean> => ipcRenderer.invoke("notes:show"),
   hideNotesWindow: (): Promise<boolean> => ipcRenderer.invoke("notes:hide"),
   toggleNotesWindow: (): Promise<boolean> => ipcRenderer.invoke("notes:toggle"),
-  getNotes: (): Promise<string> => ipcRenderer.invoke("notes:get"),
-  saveNotes: (value: string): Promise<boolean> =>
-    ipcRenderer.invoke("notes:save", value),
   onTabsState: (
     callback: (payload: TabsStatePayload) => void,
   ): (() => void) => {

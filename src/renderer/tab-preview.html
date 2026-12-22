@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:" />
+    <title>MonoBrowser Tab Preview</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+      #card { height: 100%; display: flex; flex-direction: column; border: 2px solid var(--mb-border, #0a0a0a); background: var(--mb-surface, #f0efe9); color: var(--mb-fg, #0a0a0a); font-family: ui-monospace, "Cascadia Mono", "Courier New", monospace; }
+      #thumb { display: block; width: 100%; flex: 0 0 auto; object-fit: cover; object-position: top; border-bottom: 2px solid var(--mb-border, #0a0a0a); }
+      #text { padding: 8px 10px; display: grid; gap: 3px; min-width: 0; }
+      #title, #host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #title { font-size: 12px; font-weight: 700; }
+      #meta { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--mb-muted, #5c5b57); }
+      #host { flex: 1 1 auto; min-width: 0; }
+      #state { border: 1px solid currentColor; padding: 0 5px; text-transform: uppercase; letter-spacing: .08em; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="card">
+      <img id="thumb" alt="" hidden />
+      <div id="text"><div id="title"></div><div id="meta"><span id="host"></span><span id="state" hidden></span></div></div>
+    </div>
+    <script src="./tab-preview.js"></script>
+  </body>
+</html>

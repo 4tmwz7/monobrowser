@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'" />
+    <title>MonoBrowser Suggestions</title>
+    <style>
+      :root {
+        /*@mb-interaction-vars*/
+        font-family: ui-monospace, "Cascadia Mono", "Courier New", monospace;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { width: 100%; background: transparent; overflow: hidden; user-select: none; }
+      #list { border: 2px solid var(--mb-fg, #0a0a0a); background: var(--mb-bg, #f0efe9); color: var(--mb-fg, #0a0a0a); }
+      #list:empty { display: none; }
+      .row { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; cursor: pointer; white-space: nowrap; }
+      .row:hover { background: var(--mb-surface-2, #d8d7d1); }
+      .row[aria-selected="true"] { background: var(--mb-fg, #0a0a0a); color: var(--mb-bg, #f0efe9); }
+      .mark { flex: 0 0 14px; font-size: 12px; font-weight: 700; text-align: center; }
+      .title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+      .detail { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--mb-muted, #5c5b57); }
+      .row[aria-selected="true"] .detail { color: inherit; }
+    </style>
+  </head>
+  <body>
+    <div id="list" role="listbox"></div>
+    <script src="./suggest.js"></script>
+  </body>
+</html>

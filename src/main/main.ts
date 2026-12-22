@@ -25,7 +25,23 @@ import { extensionRunBlock, isExtensionId, type ExtensionToolbarInfo } from "./e
 import { renderExtensionsPageHtml } from "./extensions-page.js";
 import type { ElectronBlocker } from "@ghostery/adblocker-electron";
 import type { AppUpdater, CancellationToken } from "electron-updater";
-import { exportBookmarksHtml, exportBookmarksJson, parseBookmarksImport } from "./bookmarks-io.js";
+import { createFeatures, type Features } from "./features.js";
+import type { FeatureHost, HostTab } from "./feature-host.js";
+import { renderBookmarksMenuRows } from "./bookmarks-menu.js";
+import { renderBookmarksPageHtml } from "./bookmarks-page.js";
+import { renderReaderPageHtml } from "./reader-page.js";
+import { renderReadingListPageHtml } from "./reading-page.js";
+import { renderNotesPageHtml } from "./notes-page.js";
+import { renderArchivePageHtml } from "./archive-page.js";
+import { renderArchiveSettingsCard } from "./archive-settings-card.js";
+import { renderFiltersSettingsCard } from "./filters-settings-card.js";
+import { renderPrivacySettingsCard } from "./privacy-settings-card.js";
+import { renderShortcutsSettingsCard } from "./shortcuts-settings-card.js";
+import { renderSyncSettingsCard } from "./sync-settings-card.js";
+import { applyExtraRules } from "./custom-filters.js";
+import { matchShortcut } from "./search-shortcuts.js";
+import { SITE_PERMISSIONS, isPersistableOrigin, isSitePermission, type SitePermission } from "./site-permissions.js";
+import { SITE_PANEL_CSS, nextPermissionState, permissionUpdateScript, renderSitePanel, ruleRestoredScript, zoomUpdateScript, type PermissionState } from "./site-panel.js";
 import { HOST_PATTERNS, LOCAL_HOST_PATTERNS, buildViewSourceUrl, getErrorCode, hostInputToUrl, isAboutBlankUrl, isExtensionUrl, isFileUrl, isHttpUrl, isInternalSchemeInput, isViewSourceUrl, looksLikeHost, recoverEmbeddedUrl, shortUrlLabel } from "./url-utils.js";
 import { DEFAULT_LAYOUT_SETTINGS, mergeLayoutSettings, normalizeLayoutSettings, type LayoutSettings } from "./layout-settings.js";
 import { PINNABLE_TOOLBAR_ACTIONS, isToolbarActionId, normalizeToolbarPins, setToolbarPinned, type ToolbarActionId } from "./toolbar-pins.js";
@@ -111,7 +127,8 @@ type TabState = {
   favicon: string | null;
 };
 
-type InternalKind = "settings" | "history" | "downloads" | "site-data" | "stats" | "about" | "onboarding" | "extensions";
+type InternalKind = "settings" | "history" | "downloads" | "site-data" | "stats" | "about" | "onboarding" | "extensions"
+  | "bookmarks" | "reading-list" | "notes" | "archive" | "reader";
 
 type TabRecord = TabState & {
   // Przestrzeń (workspace), do której należy karta; widoczne i układane są tylko karty bieżącej przestrzeni.
@@ -132,12 +149,6 @@ type HistoryEntry = {
   visitedAt: string;
 };
 
-type BookmarkEntry = {
-  id: string;
-  url: string;
-  title: string;
-  createdAt: string;
-};
 
 type DownloadStatus =
   | "in-progress"
@@ -279,14 +290,13 @@ type UserScriptImportResult = {
 };
 
 const START_PAGE_URL = "monobrowser://new-tab";
-const INTERNAL_KINDS: readonly InternalKind[] = ["settings", "history", "downloads", "site-data", "stats", "about", "onboarding", "extensions"];
+const INTERNAL_KINDS: readonly InternalKind[] = ["settings", "history", "downloads", "site-data", "stats", "about", "onboarding", "extensions", "bookmarks", "reading-list", "notes", "archive", "reader"];
 const DEFAULT_URL = START_PAGE_URL;
 const DEFAULT_SEARCH_SETTINGS: SearchSettings = {
   engine: "google",
   customUrl: "https://example.com/search?q={query}",
 };
 const MAX_HISTORY_ITEMS = 500;
-const MAX_BOOKMARK_ITEMS = 250;
 const MAX_DOWNLOAD_ITEMS = 500;
 const MAX_STATS_DOMAINS = 512;
 const MAX_STATS_DAYS = 90;
@@ -318,15 +328,14 @@ let popupView: WebContentsView | null = null;
 let findView: WebContentsView | null = null;
 let findVisible = false;
 let findViewReady: Promise<boolean> | null = null;
+/** Bookmarks, sync, reader, notebook, highlights, filters, archive, privacy... (features.ts); created in bootstrap. */
+let features!: Features;
 let paletteView: WebContentsView | null = null;
 let paletteVisible = false;
 let paletteViewHeight = 240;
 let notesView: WebContentsView | null = null;
 let notesVisible = false;
-let notesFilePath = "";
-let notesContent = "";
 let historyFilePath = "";
-let bookmarksFilePath = "";
 let userscriptsFilePath = "";
 let downloadsFilePath = "";
 let siteOriginsFilePath = "";
@@ -388,7 +397,6 @@ let nextTabId = 1;
 let nextFindRequestId = 1;
 let activeTabId: number | null = null;
 let historyEntries: HistoryEntry[] = [];
-let bookmarkEntries: BookmarkEntry[] = [];
 let userScriptEntries: UserScript[] = [];
 let downloadRecords: DownloadRecord[] = [];
 let siteOriginRecords: SiteOriginRecord[] = [];
@@ -1216,8 +1224,9 @@ const getStartPageDataUrl = (): string => {
   return url;
 };
 
-const resolveUrlForLoading = (url: string): string =>
-  isDefaultStartPageUrl(url) ? getStartPageDataUrl() : url;
+/** What a tab really loads: the start page's document, or the address after link cleaning and HTTPS-only. */
+const resolveUrlForLoading = (url: string, isPrivate: boolean = false): string =>
+  isDefaultStartPageUrl(url) ? getStartPageDataUrl() : isHttpUrl(url) ? features.privacy.rewrite(url, "GET", isPrivate) ?? url : url;
 
 const normalizeInputToUrl = (input: string): string => {
   const trimmed = input.trim();
@@ -1240,7 +1249,7 @@ const normalizeInputToUrl = (input: string): string => {
     return hostInputToUrl(trimmed);
   }
 
-  return buildSearchUrl(trimmed);
+  return matchShortcut(trimmed, features.shortcuts.list(), appLanguage)?.url ?? buildSearchUrl(trimmed);
 };
 
 const isSearchQueryInput = (raw: string): boolean => {
@@ -1368,7 +1377,7 @@ const getPrivateSession = (): Electron.Session => {
   if (!privateSessionConfigured) {
     privateSessionConfigured = true;
     attachPrivateSession(privateSession);
-    setupPermissionHandlers(privateSession, privatePermissionDecisions, "private");
+    setupPermissionHandlers(privateSession, privatePermissions, "private");
     try {
       const languages = spellcheckLanguagesFor(appLanguage, privateSession.availableSpellCheckerLanguages);
       if (languages.length > 0) privateSession.setSpellCheckerLanguages(languages);
@@ -1390,6 +1399,7 @@ const getPrivateSession = (): Electron.Session => {
 const clearPrivateSessionData = async (): Promise<void> => {
   privatePermissionDecisions.clear();
   clearPrivateCertExceptions();
+  features.clearPrivate();
   if (!privateSessionConfigured) {
     return;
   }
@@ -1469,6 +1479,17 @@ const createTabView = (isPrivate: boolean = false, internal: boolean = false): W
     });
     return view;
   }
+
+  view.webContents.on("did-navigate", (_event, url) => features.privacy.loaded(url, isPrivate));
+  // Normally links are rewritten in webRequest (bindAdblockWebRequest). While an extension blocker owns that slot, followed
+  // links are rewritten here instead; Electron does not tell a form post apart, so such a form is sent as a plain visit.
+  view.webContents.on("will-navigate", (event, url) => {
+    if (adblockBoundSessions.has(view.webContents.session)) return;
+    const next = isHttpUrl(url) ? features.privacy.rewrite(url, "GET", isPrivate) : null;
+    if (!next || next === url) return;
+    event.preventDefault();
+    view.webContents.loadURL(next).catch(logNavigationError);
+  });
 
   view.webContents.setWindowOpenHandler(({ url, disposition }) => {
     // Middle-click / Ctrl+click ("background-tab") must not steal focus from the current page.
@@ -1759,6 +1780,7 @@ const buildCurrentSession = (): SessionData => buildSessionData(
     isPinned: tab.isPinned,
     isMuted: tab.isMuted,
     keepAwake: tab.keepAwake,
+    lastActiveAt: tab.lastActiveAt,
     isPrivate: tab.isPrivate,
     internal: Boolean(tab.internalKind),
   })),
@@ -2153,6 +2175,36 @@ const buildAdblockerEngine = async (): Promise<ElectronBlocker | null> => {
   }
 };
 
+const cacheAdblockEngine = async (engine: ElectronBlocker): Promise<void> => {
+  try {
+    await fs.writeFile(adblockEngineCachePath, Buffer.from(engine.serialize()));
+  } catch (error) {
+    console.error("Content blocking: failed to cache engine:", error);
+  }
+};
+
+/** The user's own rules and lists on top of the built lists (never part of the cached engine). */
+const addExtraFilters = async (engine: ElectronBlocker): Promise<ElectronBlocker> => {
+  try {
+    applyExtraRules(engine, await features.filters.extraRulesText());
+  } catch (error) {
+    console.error("Content blocking: own filters failed:", error);
+  }
+  return engine;
+};
+
+/** Rules were added or removed: start again from the cached engine (rules cannot be taken out of a built one). */
+const rebuildAdblockFilters = async (): Promise<void> => {
+  if (!adblockReady) return; // the engine picks the rules up when it is built
+  try {
+    adblockBlocker = await addExtraFilters(loadAdblockerModule().ElectronBlocker.deserialize(await fs.readFile(adblockEngineCachePath)));
+  } catch (error) {
+    // No cache file (it could not be written): new rules still work, removed ones go away after a restart.
+    console.error("Content blocking: rebuild from cache failed:", error);
+    if (adblockBlocker) await addExtraFilters(adblockBlocker);
+  }
+};
+
 const ensureAdblockerEngine = async (): Promise<void> => {
   if (adblockReady) {
     return;
@@ -2161,7 +2213,7 @@ const ensureAdblockerEngine = async (): Promise<void> => {
   // Fast path: cached serialized engine from a previous run.
   try {
     const cached = await fs.readFile(adblockEngineCachePath);
-    adblockBlocker = loadAdblockerModule().ElectronBlocker.deserialize(cached);
+    adblockBlocker = await addExtraFilters(loadAdblockerModule().ElectronBlocker.deserialize(cached));
     adblockReady = true;
     adblockError = null;
     notifySettingsPage("adblock-status", getAdblockerStatus());
@@ -2178,14 +2230,10 @@ const ensureAdblockerEngine = async (): Promise<void> => {
     return;
   }
 
-  adblockBlocker = engine;
+  await cacheAdblockEngine(engine);
+  adblockBlocker = await addExtraFilters(engine);
   adblockReady = true;
   notifySettingsPage("adblock-status", getAdblockerStatus());
-  try {
-    await fs.writeFile(adblockEngineCachePath, Buffer.from(engine.serialize()));
-  } catch (error) {
-    console.error("Content blocking: failed to cache engine:", error);
-  }
 };
 
 const swapAdblockerEngine = async (): Promise<void> => {
@@ -2194,13 +2242,9 @@ const swapAdblockerEngine = async (): Promise<void> => {
     setTimeout(() => { void swapAdblockerEngine(); }, ADBLOCK_RETRY_MS);
     return;
   }
-  adblockBlocker = engine;
+  await cacheAdblockEngine(engine);
+  adblockBlocker = await addExtraFilters(engine);
   adblockReady = true;
-  try {
-    await fs.writeFile(adblockEngineCachePath, Buffer.from(engine.serialize()));
-  } catch (error) {
-    console.error("Content blocking: failed to cache engine:", error);
-  }
 };
 
 const scheduleAdblockRefresh = (): void => {
@@ -2237,6 +2281,13 @@ const bindAdblockWebRequest = (targetSession: Electron.Session): void => {
   // Electron's webRequest API allows a single listener per event, so these
   // wrappers own the slot and forward to the engine only when appropriate.
   targetSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
+    if (details.resourceType === "mainFrame" && isHttpUrl(details.url)) {
+      const redirectURL = features.privacy.rewrite(details.url, details.method, scope === "private");
+      if (redirectURL && redirectURL !== details.url) {
+        callback({ redirectURL });
+        return;
+      }
+    }
     if (!isBuiltinAdblockOn(scope) || !adblockReady || !adblockBlocker) {
       callback({});
       return;
@@ -2781,14 +2832,17 @@ const shellOverlay = createOverlayTracker<WebContentsView>(
 setInWindowPopupListener((open) => shellOverlay.setFlag("extension-popup", open));
 const syncPopupOverlayFlag = (): void => shellOverlay.setFlag("menu-popup", activePopup !== null);
 
+/** Views that only show something: they neither take clicks from the shell nor dismiss a menu. */
+const passiveOverlays = new WeakSet<WebContentsView>();
+
 const attachViewOnTop = (view: WebContentsView): void => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.contentView.addChildView(view);
   // Small passive overlays (toast, download progress, outline of the window controls) never take clicks away from the shell.
-  if (!isPageView(view) && view !== toastView && view !== downloadProgressView && view !== controlsFrameView) shellOverlay.addView(view);
+  if (!isPageView(view) && view !== toastView && view !== downloadProgressView && view !== controlsFrameView && !passiveOverlays.has(view)) shellOverlay.addView(view);
   // A page view just went on top of the window controls' outline (Windows, vertical layout): put the outline back above it.
   if (controlsFrameView && view !== controlsFrameView && isPageView(view)) raiseControlsFrame();
-  if (view !== toastView) hideToast();
+  if (view !== toastView && !passiveOverlays.has(view)) hideToast();
   // Menu popup overlay: any other view attaching (tab switch, palette, notes,
   // find bar) dismisses it, except the small download toast which just
   // keeps the popup on top.
@@ -4317,11 +4371,14 @@ ${UI_BASE_END_CSS}
       <div class="custom-field"><label for="custom-url">${copy.customLabel}</label><input id="custom-url" type="url" maxlength="2048" spellcheck="false"><span class="hint">${copy.customHint.replace("{query}", "<code>{query}</code>")}</span></div>
       <div class="actions"><span id="message">${copy.loading}</span><button id="save" type="submit">${copy.save}</button></div>
     </form>
+    ${renderShortcutsSettingsCard(appLanguage)}
     <section class="card blocker-row"><div class="blocker-copy"><h2>${copy.blockerHeading}</h2><p class="description">${copy.blockerDescription}</p><span id="blocker-name" class="blocker-name">${copy.blockerEngine}</span><span id="blocker-total" class="description" style="margin:0"></span><span id="blocker-note" class="hint" role="status" hidden></span></div><button type="button" id="blocker-toggle" class="badge" style="cursor:pointer">${copy.blockerOn}</button></section>
     <section class="card" id="exceptions-card"><h2>${copy.exceptionsHeading}</h2><p class="description">${copy.exceptionsDescription}</p>
       <div id="exceptions-list"></div>
       <form id="exceptions-form" class="custom-field" style="display:flex;gap:8px;align-items:center"><input id="exceptions-input" type="text" maxlength="253" spellcheck="false" autocomplete="off" placeholder="${copy.exceptionsPlaceholder}" style="flex:1"><button type="submit" class="secondary">${copy.exceptionsAdd}</button></form>
       <span id="exceptions-message" class="hint" role="status"></span></section>
+    ${renderFiltersSettingsCard(appLanguage)}
+    ${renderPrivacySettingsCard(appLanguage)}
   </section>
   <section id="panel-browsing" class="panel" hidden>
     <section class="card" id="extensions-card">
@@ -4365,6 +4422,7 @@ ${UI_BASE_END_CSS}
       <form id="sleep-sites-form" class="custom-field" style="display:flex;gap:8px;align-items:center"><input id="sleep-sites-input" type="text" maxlength="253" spellcheck="false" autocomplete="off" placeholder="${copy.exceptionsPlaceholder}" style="flex:1"><button type="submit" class="secondary">${copy.exceptionsAdd}</button></form>
       <span id="sleep-sites-message" class="hint" role="status"></span>
     </section>
+    ${renderArchiveSettingsCard(appLanguage)}
     <section class="card" id="toolbar-card">
       <h2>${copy.toolbarHeading}</h2><p class="description">${copy.toolbarDescription}</p>
       <div class="field" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 24px">${PINNABLE_TOOLBAR_ACTIONS.map((id) => `<label class="checkbox-row" for="toolbar-pin-${id}"><input id="toolbar-pin-${id}" type="checkbox" data-toolbar-id="${id}">${escapeHtml(copy.toolbarNames[id])}</label>`).join("")}</div>
@@ -4380,6 +4438,7 @@ ${UI_BASE_END_CSS}
   </section>
   <section id="panel-devices" class="panel" hidden>
     ${renderHandoffSettingsCard(appLanguage)}
+    ${renderSyncSettingsCard(appLanguage)}
   </section>
   <section id="panel-experimental" class="panel" hidden>
     <section class="card exp-warning"><h2>${copy.experimentalHeading}</h2><p class="description" style="margin:0">${copy.experimentalWarning}</p></section>
@@ -4986,6 +5045,11 @@ const INTERNAL_PAGE_TITLES: Record<InternalKind, { pl: string; en: string }> = {
   about: { pl: "O programie", en: "About" },
   onboarding: { pl: "Witaj", en: "Welcome" },
   extensions: { pl: "Rozszerzenia", en: "Extensions" },
+  bookmarks: { pl: "Zakładki", en: "Bookmarks" },
+  "reading-list": { pl: "Do przeczytania", en: "Reading list" },
+  notes: { pl: "Notatki", en: "Notes" },
+  archive: { pl: "Archiwum kart", en: "Tab archive" },
+  reader: { pl: "Czytnik", en: "Reader" },
 };
 
 const isInternalKind = (value: unknown): value is InternalKind =>
@@ -5083,7 +5147,13 @@ const readLicensesText = async (): Promise<string> => {
 };
 
 const renderInternalPageHtml = (kind: InternalKind): string => {
+  const pageOptions = { language: appLanguage, fontDataUrl: getBebasNeueFontDataUrl() };
   switch (kind) {
+    case "bookmarks": return renderBookmarksPageHtml(pageOptions);
+    case "reading-list": return renderReadingListPageHtml(pageOptions);
+    case "notes": return renderNotesPageHtml(pageOptions);
+    case "archive": return renderArchivePageHtml(pageOptions);
+    case "reader": return renderReaderPageHtml(pageOptions);
     case "history": return renderHistoryPageHtml(historyEntries);
     case "downloads": return renderDownloadsPageHtml();
     case "site-data": return renderSiteDataPageHtml();
@@ -5251,207 +5321,17 @@ const getBookmarkableUrl = (value: string): string | null => {
   }
 };
 
-const saveBookmarks = async (): Promise<void> => {
-  bookmarkEntries = bookmarkEntries.slice(0, MAX_BOOKMARK_ITEMS);
-  await writeJsonAtomically(bookmarksFilePath, bookmarkEntries);
-};
-
-const loadBookmarks = async (): Promise<void> => {
-  try {
-    const raw = await fs.readFile(bookmarksFilePath, "utf8");
-    const parsed = JSON.parse(raw) as BookmarkEntry[];
-    if (!Array.isArray(parsed)) {
-      bookmarkEntries = [];
-      return;
-    }
-
-    bookmarkEntries = parsed
-      .filter((entry) => (
-        typeof entry?.id === "string" &&
-        typeof entry?.title === "string" &&
-        typeof entry?.createdAt === "string" &&
-        getBookmarkableUrl(entry?.url) === entry.url
-      ))
-      .slice(0, MAX_BOOKMARK_ITEMS);
-  } catch {
-    bookmarkEntries = [];
-  }
-};
-
-const findBookmarkByUrl = (url: string): BookmarkEntry | undefined =>
-  bookmarkEntries.find((bookmark) => bookmark.url === url);
-
 const toggleActiveBookmark = async (): Promise<boolean> => {
   const tab = getActiveTab();
-  if (!tab) {
+  const url = tab ? getBookmarkableUrl(tab.url) : null;
+  if (!tab || !url) return false;
+  try {
+    await features.bookmarks.toggle(url, tab.title);
+    return true;
+  } catch (error) {
+    console.error("Failed to change the bookmark:", error);
     return false;
   }
-
-  const url = getBookmarkableUrl(tab.url);
-  if (!url) {
-    return false;
-  }
-
-  const existing = findBookmarkByUrl(url);
-  if (existing) {
-    bookmarkEntries = bookmarkEntries.filter((bookmark) => bookmark.id !== existing.id);
-  } else {
-    bookmarkEntries = [{
-      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      url,
-      title: tab.title.trim() || url,
-      createdAt: new Date().toISOString(),
-    }, ...bookmarkEntries].slice(0, MAX_BOOKMARK_ITEMS);
-  }
-
-  await saveBookmarks();
-  return true;
-};
-
-const removeBookmark = async (id: string): Promise<void> => {
-  const nextEntries = bookmarkEntries.filter((bookmark) => bookmark.id !== id);
-  if (nextEntries.length === bookmarkEntries.length) {
-    return;
-  }
-
-  bookmarkEntries = nextEntries;
-  await saveBookmarks();
-};
-
-const clearBookmarks = async (): Promise<void> => {
-  if (!mainWindow || mainWindow.isDestroyed() || bookmarkEntries.length === 0) {
-    return;
-  }
-
-  const pl = appLanguage === "pl";
-  await openMessagePopup(
-    pl ? "Wyczyść zakładki" : "Clear bookmarks",
-    pl ? "Czy na pewno usunąć wszystkie zakładki?" : "Are you sure you want to remove all bookmarks?",
-    {
-      label: pl ? "Usuń wszystkie" : "Remove all",
-      dismissLabel: pl ? "Anuluj" : "Cancel",
-      onConfirm: async () => {
-        bookmarkEntries = [];
-        await saveBookmarks();
-      },
-    },
-  );
-};
-
-const MAX_BOOKMARK_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
-
-const importBookmarksFromFile = async (): Promise<void> => {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
-  }
-  const pl = appLanguage === "pl";
-  const selection = await dialog.showOpenDialog(mainWindow, {
-    title: pl ? "Importuj zakładki" : "Import bookmarks",
-    properties: ["openFile"],
-    filters: [
-      { name: pl ? "Zakładki (HTML, JSON)" : "Bookmarks (HTML, JSON)", extensions: ["html", "htm", "json"] },
-    ],
-  });
-  if (selection.canceled || selection.filePaths.length === 0) {
-    return;
-  }
-
-  let message: string;
-  try {
-    const filePath = selection.filePaths[0];
-    const stats = await fs.stat(filePath);
-    if (stats.size > MAX_BOOKMARK_IMPORT_FILE_BYTES) {
-      throw new Error(pl ? "Plik jest zbyt duży." : "The file is too large.");
-    }
-    const imported = parseBookmarksImport(await fs.readFile(filePath, "utf8"));
-    const knownUrls = new Set(bookmarkEntries.map((bookmark) => bookmark.url));
-    const additions: BookmarkEntry[] = [];
-    for (const item of imported) {
-      const url = getBookmarkableUrl(item.url);
-      if (!url || knownUrls.has(url) || bookmarkEntries.length + additions.length >= MAX_BOOKMARK_ITEMS) {
-        continue;
-      }
-      knownUrls.add(url);
-      additions.push({
-        id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        url,
-        title: item.title.trim() || url,
-        createdAt: item.createdAt ?? new Date().toISOString(),
-      });
-    }
-    bookmarkEntries = [...bookmarkEntries, ...additions];
-    await saveBookmarks();
-    message = pl
-      ? `Zaimportowano ${additions.length} z ${imported.length} zakładek.`
-      : `Imported ${additions.length} of ${imported.length} bookmarks.`;
-    if (bookmarkEntries.length >= MAX_BOOKMARK_ITEMS && additions.length < imported.length) {
-      message += pl ? ` Limit to ${MAX_BOOKMARK_ITEMS} zakładek.` : ` The limit is ${MAX_BOOKMARK_ITEMS} bookmarks.`;
-    }
-  } catch (error) {
-    message = pl
-      ? `Nie udało się zaimportować zakładek: ${error instanceof Error ? error.message : "nieznany błąd"}`
-      : `Could not import bookmarks: ${error instanceof Error ? error.message : "unknown error"}`;
-  }
-
-  await openMessagePopup(pl ? "Importuj zakładki" : "Import bookmarks", message);
-};
-
-const exportBookmarksToFile = async (): Promise<void> => {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
-  }
-  const pl = appLanguage === "pl";
-  if (bookmarkEntries.length === 0) {
-    await openMessagePopup(
-      pl ? "Eksportuj zakładki" : "Export bookmarks",
-      pl ? "Brak zakładek do wyeksportowania." : "There are no bookmarks to export.",
-    );
-    return;
-  }
-
-  const target = await dialog.showSaveDialog(mainWindow, {
-    title: pl ? "Eksportuj zakładki" : "Export bookmarks",
-    defaultPath: path.join(app.getPath("documents"), "monobrowser-bookmarks.html"),
-    filters: [
-      { name: "HTML", extensions: ["html"] },
-      { name: "JSON", extensions: ["json"] },
-    ],
-  });
-  if (target.canceled || !target.filePath) {
-    return;
-  }
-
-  try {
-    const content = target.filePath.toLowerCase().endsWith(".json")
-      ? exportBookmarksJson(bookmarkEntries)
-      : exportBookmarksHtml(bookmarkEntries);
-    await fs.writeFile(target.filePath, content, "utf8");
-    await openMessagePopup(
-      pl ? "Eksportuj zakładki" : "Export bookmarks",
-      pl ? `Wyeksportowano ${bookmarkEntries.length} zakładek.` : `Exported ${bookmarkEntries.length} bookmarks.`,
-    );
-  } catch (error) {
-    await openMessagePopup(
-      pl ? "Eksportuj zakładki" : "Export bookmarks",
-      pl
-        ? `Nie udało się zapisać pliku: ${error instanceof Error ? error.message : "nieznany błąd"}`
-        : `Could not write the file: ${error instanceof Error ? error.message : "unknown error"}`,
-    );
-  }
-};
-
-const getBookmarkMenuLabel = (bookmark: BookmarkEntry): string => {
-  let hostname = "";
-  try {
-    hostname = new URL(bookmark.url).hostname;
-  } catch {
-    hostname = "";
-  }
-  const title = bookmark.title.trim() || bookmark.url;
-  const label = hostname && !title.toLowerCase().includes(hostname.toLowerCase())
-    ? `${title} — ${hostname}`
-    : title;
-  return label.length > 80 ? `${label.slice(0, 77)}…` : label;
 };
 
 const POPUP_MENU_STYLES = `
@@ -5888,6 +5768,7 @@ const openStyledPopup = async (
   // instead of racing the async load below. The view stays hidden until loaded.
   activePopup = { kind, token, bounds, fixedEdge: geometry.fixedEdge, edgeY: geometry.edgeY, minTop: geometry.minTop, preferredHeight, shown: false, shownAt: 0, restoreFocusTo };
   syncPopupOverlayFlag();
+  features.hideOverlays();
   view.setBounds(bounds);
 
   try {
@@ -6012,6 +5893,16 @@ const runToolbarAction = async (id: unknown): Promise<boolean> => {
   return true;
 };
 
+/** Reader, "save for later" and the element picker for the page of the active tab (main menu and palette). */
+const runPageAction = async (action: "reader-view" | "read-later" | "pick-element" | "highlight-selection"): Promise<void> => {
+  const tab = featureHost.activeTab();
+  if (!tab) return;
+  if (action === "reader-view") await features.reader.openFromTab(tab);
+  else if (action === "read-later") await features.reader.saveFromTab(tab);
+  else if (action === "pick-element") await features.picker.start(tab);
+  else await features.highlights.addFromSelection(tab);
+};
+
 const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
   const position = getMenuAnchor(anchor);
   if (!mainWindow || mainWindow.isDestroyed() || !position) {
@@ -6020,6 +5911,7 @@ const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
 
   const copy = appLanguage === "pl" ? {
     title: "Menu", settings: "Ustawienia", newPrivateTab: "Nowa karta prywatna", devTools: "Narzędzia deweloperskie", bookmarks: "Zakładki", addBookmark: "Dodaj bieżącą stronę", removeCurrentBookmark: "Usuń bieżącą zakładkę",
+    allBookmarks: "Wszystkie zakładki i foldery…", readingList: "Do przeczytania", tabArchive: "Archiwum kart", page: "Ta strona", readerView: "Widok czytnika", readLater: "Zapisz na później", pickElement: "Usuń element ze strony", allNotes: "Wszystkie notatki",
     noBookmarks: "Brak zapisanych zakładek", clearBookmarks: "Wyczyść wszystkie zakładki", importBookmarks: "Importuj zakładki…", exportBookmarks: "Eksportuj zakładki…", history: "Historia", downloads: "Pobieranie",
     siteData: "Dane witryn", remove: "Usuń", extensions: "Rozszerzenia",
     welcome: "Pokaż powitanie", about: "O programie", notes: "Notatki", stats: "Statystyki", adblock: "Blokowanie treści (globalnie)", on: "Włączone", off: "Wyłączone",
@@ -6027,6 +5919,7 @@ const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
     tools: "Narzędzia", help: "Pomoc",
   } : {
     title: "Menu", settings: "Settings", newPrivateTab: "New private tab", devTools: "Developer tools", bookmarks: "Bookmarks", addBookmark: "Bookmark current page", removeCurrentBookmark: "Remove current bookmark",
+    allBookmarks: "All bookmarks and folders…", readingList: "Reading list", tabArchive: "Tab archive", page: "This page", readerView: "Reader view", readLater: "Save for later", pickElement: "Remove an element", allNotes: "All notes",
     noBookmarks: "No saved bookmarks", clearBookmarks: "Clear all bookmarks", importBookmarks: "Import bookmarks…", exportBookmarks: "Export bookmarks…", history: "History", downloads: "Downloads",
     siteData: "Site data", remove: "Remove", extensions: "Extensions",
     welcome: "Show welcome", about: "About", notes: "Notes", stats: "Statistics", adblock: "Content blocking (global)", on: "On", off: "Off",
@@ -6041,30 +5934,37 @@ const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
   const handoffActiveTab = getActiveTab();
   const devicesMenuRows = renderDevicesSubmenu(handoffCopy(appLanguage), handoff.menuState(), Boolean(handoffActiveTab && isShareableTab(handoffActiveTab)), handoffActiveTab?.id ?? null);
   const activeUrl = getBookmarkableUrl(getActiveTab()?.url ?? "");
-  const currentBookmark = activeUrl ? findBookmarkByUrl(activeUrl) : undefined;
-  const bookmarkRows = bookmarkEntries.map((bookmark) => `
-    <div class="bookmark-row">
-      <a class="menu-item" href="monobrowser-menu://bookmark-open?id=${encodeURIComponent(bookmark.id)}" title="${escapeHtml(bookmark.url)}"><span class="bookmark-title">${escapeHtml(getBookmarkMenuLabel(bookmark))}</span></a>
-      <a class="menu-item remove" href="monobrowser-menu://bookmark-remove?id=${encodeURIComponent(bookmark.id)}" title="${copy.remove}" aria-label="${copy.remove}">×</a>
-    </div>`).join("");
+  const currentBookmark = activeUrl ? features.bookmarks.findByUrl(activeUrl) : undefined;
+  const bookmarkCount = features.bookmarks.list().length;
+  const bookmarkRows = renderBookmarksMenuRows(features.bookmarks.data(), copy);
   const bookmarkToggle = activeUrl
     ? `<a class="menu-item" href="monobrowser-menu://bookmark-toggle">${currentBookmark ? copy.removeCurrentBookmark : copy.addBookmark}</a>`
     : `<span class="menu-item disabled">${copy.addBookmark}</span>`;
-  const bookmarksContent = bookmarkEntries.length > 0
-    ? `<div class="bookmark-list">${bookmarkRows}</div><a class="menu-item danger" href="monobrowser-menu://bookmarks-clear">${copy.clearBookmarks}</a>`
-    : `<span class="menu-item disabled">${copy.noBookmarks}</span>`;
+  const bookmarksContent = `<a class="menu-item" href="monobrowser-menu://bookmarks-page">${copy.allBookmarks}</a>${bookmarkRows
+    ? `<div class="bookmark-list">${bookmarkRows}</div>`
+    : `<span class="menu-item disabled">${copy.noBookmarks}</span>`}`;
   const bookmarkTransfer = `<a class="menu-item" href="monobrowser-menu://bookmarks-import">${copy.importBookmarks}</a>`
-    + (bookmarkEntries.length > 0 ? `<a class="menu-item" href="monobrowser-menu://bookmarks-export">${copy.exportBookmarks}</a>` : "");
+    + (bookmarkCount > 0 ? `<a class="menu-item" href="monobrowser-menu://bookmarks-export">${copy.exportBookmarks}</a><a class="menu-item danger" href="monobrowser-menu://bookmarks-clear">${copy.clearBookmarks}</a>` : "");
+  // Actions on the page of the active tab; nothing that writes to disk in a private tab.
+  const pageTab = getActiveTab();
+  const pageRows = pageTab && activeUrl && !pageTab.internalKind
+    ? `<details><summary>${copy.page}</summary><div class="submenu">
+    <a class="menu-item" href="monobrowser-menu://reader-view">${copy.readerView}</a>
+    ${pageTab.isPrivate ? "" : `<a class="menu-item" href="monobrowser-menu://read-later">${copy.readLater}</a>
+    <a class="menu-item" href="monobrowser-menu://pick-element">${copy.pickElement}</a>`}
+  </div></details>` : "";
   const html = `<!doctype html><html lang="${appLanguage}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>${copy.title}</title><style id="mb-theme">${themeCss(getThemeTokens())}</style><style>${POPUP_MENU_STYLES}</style></head><body>
 <nav class="popup nav-popup nav-menu" aria-label="${copy.title}">
   <h1 class="popup-title">MonoBrowser / ${copy.title}</h1>
   <a class="menu-item" href="monobrowser-menu://new-private-tab">${copy.newPrivateTab}<span class="shortcut">Ctrl+Shift+N</span></a>
-  <details><summary>${copy.bookmarks}<span class="summary-count">${bookmarkEntries.length}</span></summary><div class="submenu">${bookmarkToggle}${bookmarksContent}${bookmarkTransfer}</div></details>
+  <details><summary>${copy.bookmarks}<span class="summary-count">${bookmarkCount}</span></summary><div class="submenu">${bookmarkToggle}${bookmarksContent}${bookmarkTransfer}</div></details>
+  <a class="menu-item" href="monobrowser-menu://reading-list">${copy.readingList}</a>
   <a class="menu-item" href="monobrowser-menu://history">${copy.history}</a>
   <a class="menu-item" href="monobrowser-menu://downloads">${copy.downloads}</a>
   <a class="menu-item" href="monobrowser-menu://extensions">${copy.extensions}</a>
   <a class="menu-item" href="monobrowser-menu://notes">${copy.notes}<span class="shortcut">Ctrl+Shift+M</span></a>
+  ${pageRows}
   ${splitMenuRows}
   ${devicesMenuRows}
   <a class="menu-item" href="monobrowser-menu://compact-toggle">${copy.compact}<span class="shortcut">${layoutSettings.compactMode ? copy.on : "Ctrl+Shift+C"}</span></a>
@@ -6072,6 +5972,8 @@ const openNavigationMenu = async (anchor: unknown): Promise<boolean> => {
     <a class="menu-item" href="monobrowser-menu://dev-tools">${copy.devTools}<span class="shortcut">F12</span></a>
     <a class="menu-item" href="monobrowser-menu://site-data">${copy.siteData}</a>
     <a class="menu-item" href="monobrowser-menu://adblock-toggle">${copy.adblock}<span class="shortcut">${adblockEnabled ? copy.on : copy.off}</span></a>
+    <a class="menu-item" href="monobrowser-menu://tab-archive">${copy.tabArchive}</a>
+    <a class="menu-item" href="monobrowser-menu://notes-page">${copy.allNotes}</a>
     <a class="menu-item" href="monobrowser-menu://stats">${copy.stats}</a>
   </div></details>
   <a class="menu-item" href="monobrowser-menu://settings">${copy.settings}</a>
@@ -6096,13 +5998,19 @@ ${POPUP_HEIGHT_REPORT_SCRIPT}</body></html>`;
     if (action === "welcome") return openOnboarding();
     if (action === "adblock-toggle") { await setAdblockEnabled(!adblockEnabled); return; }
     if (action === "bookmark-toggle") return void await toggleActiveBookmark();
-    if (action === "bookmarks-clear") return clearBookmarks();
-    if (action === "bookmarks-import") return importBookmarksFromFile();
-    if (action === "bookmarks-export") return exportBookmarksToFile();
-    const bookmark = bookmarkEntries.find((entry) => entry.id === actionUrl.searchParams.get("id"));
+    if (action === "bookmarks-page") return openInternalPage("bookmarks");
+    if (action === "bookmarks-clear") return features.bookmarkFiles.clearAll();
+    if (action === "bookmarks-import") return features.bookmarkFiles.importFromFile();
+    if (action === "bookmarks-export") return features.bookmarkFiles.exportToFile();
+    if (action === "reading-list") return openInternalPage("reading-list");
+    if (action === "tab-archive") return openInternalPage("archive");
+    if (action === "notes-page") return openInternalPage("notes");
+    if (action === "reader-view" || action === "read-later" || action === "pick-element") return runPageAction(action);
+    const bookmark = features.bookmarks.list().find((entry) => entry.id === actionUrl.searchParams.get("id"));
     if (!bookmark) return;
-    if (action === "bookmark-open") openNewTab(bookmark.url);
-    if (action === "bookmark-remove") await removeBookmark(bookmark.id);
+    const bookmarkUrl = getBookmarkableUrl(bookmark.url);
+    if (action === "bookmark-open" && bookmarkUrl) openNewTab(bookmarkUrl);
+    if (action === "bookmark-remove") await features.bookmarks.remove(bookmark.id);
   });
 };
 
@@ -6232,7 +6140,7 @@ const openSiteInfoMenu = async (anchor: unknown): Promise<boolean> => {
     zoom: "Powiększenie", state: "Stan", loading: "Ładowanie", ready: "Gotowa", siteData: "Otwórz dane witryn", version: "Wersja",
     blockerLoading: "Ładowanie list…", blockerOff: "Wyłączone globalnie", blockerSiteOff: "Wyłączone na tej stronie", blockerPaused: "Wstrzymane na karcie", blockerExtension: "Zastąpione rozszerzeniem",
     blockedOnTab: "Zablokowane na tej karcie", blockedTotal: "Zablokowane łącznie", pauseAction: "Wstrzymaj blokowanie na tej karcie", resumeAction: "Wznów blokowanie na tej karcie",
-    toggleAction: "Przełącz blokowanie treści (globalnie)",
+    toggleAction: "Przełącz blokowanie treści (globalnie)", highlights: "Zaznaczenia na stronie",
     siteBlocking: "Blokowanie treści na tej stronie", siteOn: "Włączone", siteOff: "Wyłączone", siteDisabledNote: "Blokowanie jest wyłączone globalnie.",
   } : {
     title: "Page information", internal: "Internal MonoBrowser page", secure: "Secure HTTPS connection", insecure: "Unsecured HTTP connection",
@@ -6241,7 +6149,7 @@ const openSiteInfoMenu = async (anchor: unknown): Promise<boolean> => {
     zoom: "Zoom", state: "State", loading: "Loading", ready: "Ready", siteData: "Open site data", version: "Version",
     blockerLoading: "Loading lists…", blockerOff: "Disabled globally", blockerSiteOff: "Off on this site", blockerPaused: "Paused for this tab", blockerExtension: "Replaced by extension",
     blockedOnTab: "Blocked on this tab", blockedTotal: "Blocked in total", pauseAction: "Pause blocking on this tab", resumeAction: "Resume blocking on this tab",
-    toggleAction: "Toggle content blocking (global)",
+    toggleAction: "Toggle content blocking (global)", highlights: "Highlights on this page",
     siteBlocking: "Content blocking on this site", siteOn: "On", siteOff: "Off", siteDisabledNote: "Blocking is turned off globally.",
   };
   const securityLabel = isInternal ? copy.internal : isHttps ? copy.secure : isHttp ? copy.insecure : copy.unknown;
@@ -6268,9 +6176,30 @@ const openSiteInfoMenu = async (anchor: unknown): Promise<boolean> => {
   const siteRow = exceptionHost === null ? "" : adblockEnabled
     ? `<a class="info-action" id="site-row" href="monobrowser-menu://adblock-site-toggle?keep=1">${escapeHtml(siteRowLabel(siteExcepted))}</a>`
     : `<div class="notice">${copy.siteBlocking}: ${copy.siteOff}. ${copy.siteDisabledNote}</div>`;
+  // "This site": zoom, permissions of the origin, removed elements (site-panel.ts).
+  const permissionOrigin = isInternal ? null : getPermissionOrigin(url);
+  const permissionStore = tab.isPrivate ? privatePermissions : sitePermissions;
+  const permissionState = (name: SitePermission): PermissionState => {
+    const known = permissionOrigin ? permissionStore.get(permissionOrigin, name) : undefined;
+    return known === undefined ? "ask" : known ? "allow" : "block";
+  };
+  const removedElements = exceptionHost ? features.filters.rulesForHost(exceptionHost) : [];
+  const restoredRules = new Set<number>();
+  const zoomPercent = (): number => Math.round((contents.isDestroyed() ? 1 : contents.getZoomFactor()) * 100);
+  const highlightCount = isInternal || tab.isPrivate ? 0 : features.highlights.countFor(url);
+  const sitePanel = isInternal || !isHttpUrl(url) ? "" : renderSitePanel({
+    language: appLanguage,
+    zoomPercent: zoomPercent(),
+    permissions: permissionOrigin ? Object.fromEntries(SITE_PERMISSIONS.map((name) => [name, permissionState(name)])) as Record<SitePermission, PermissionState> : null,
+    isPrivate: tab.isPrivate,
+    removed: removedElements,
+    canPick: !tab.isPrivate,
+    httpsOnly: features.privacy.settings().httpsOnly,
+    stripTracking: features.privacy.settings().stripTrackingParams,
+  });
   const blockerActionLabel = tab.adblockPaused ? copy.resumeAction : copy.pauseAction;
   const html = `<!doctype html><html lang="${appLanguage}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>${copy.title}</title><style id="mb-theme">${themeCss(getThemeTokens())}</style><style>${POPUP_MENU_STYLES}</style></head><body>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>${copy.title}</title><style id="mb-theme">${themeCss(getThemeTokens())}</style><style>${POPUP_MENU_STYLES}${SITE_PANEL_CSS}</style></head><body>
 <section class="popup site-popup nav-popup"><h1 class="popup-title">${copy.title}</h1><div class="info-body">
   <div class="security ${securityClass}"><strong>${escapeHtml(securityLabel)}</strong><span class="host">${copy.host}: ${escapeHtml(hostLabel)}</span></div>
   ${isInternal ? "" : `<div class="notice">${escapeHtml(copy.reputation)}</div>`}
@@ -6281,10 +6210,12 @@ const openSiteInfoMenu = async (anchor: unknown): Promise<boolean> => {
     ${isInternal ? "" : `<div class="info-row"><span>${copy.blockedOnTab}</span><strong id="blocked-count">${tab.blockedCount}</strong></div>`}
     <div class="info-row"><span>${copy.blockedTotal}</span><strong id="blocked-total">${statsData.totals.blocked}</strong></div>
     <div class="info-row"><span>${copy.sandbox}</span><strong>${copy.enabled}</strong></div>
-    <div class="info-row"><span>${copy.zoom}</span><strong>${Math.round(contents.getZoomFactor() * 100)}%</strong></div>
+    ${sitePanel ? "" : `<div class="info-row"><span>${copy.zoom}</span><strong>${zoomPercent()}%</strong></div>`}
+    ${highlightCount ? `<div class="info-row"><span>${copy.highlights}</span><strong>${highlightCount}</strong></div>` : ""}
     <div class="info-row"><span>${copy.state}</span><strong>${contents.isLoading() ? copy.loading : copy.ready}</strong></div>
     <div class="info-row"><span>${copy.version}</span><strong>${app.getVersion()}</strong></div>
   </div>
+  ${sitePanel}
   ${siteRow}
   ${isInternal ? "" : `<a class="info-action" href="monobrowser-menu://adblock-tab-pause">${escapeHtml(blockerActionLabel)}</a>`}
   <a class="info-action" href="monobrowser-menu://adblock-toggle">${escapeHtml(copy.toggleAction)}</a>
@@ -6304,7 +6235,32 @@ const openSiteInfoMenu = async (anchor: unknown): Promise<boolean> => {
     ).catch(() => undefined);
   };
 
+  const updatePopup = (script: string): void => {
+    if (popupView && !popupView.webContents.isDestroyed()) void popupView.webContents.executeJavaScript(script, true).catch(() => undefined);
+  };
   return openStyledPopup("site-info", position, 410, isInternal ? 510 : 680, html, async (actionUrl) => {
+    if (actionUrl.hostname === "site-pick") await runPageAction("pick-element");
+    if (actionUrl.hostname === "site-zoom" && !contents.isDestroyed()) {
+      const direction = actionUrl.searchParams.get("d");
+      setTabZoom(tab, direction === "in" || direction === "out" ? stepZoom(contents.getZoomFactor(), direction) : 1);
+      updatePopup(zoomUpdateScript(zoomPercent()));
+    }
+    if (actionUrl.hostname === "site-permission" && permissionOrigin) {
+      const name = actionUrl.searchParams.get("p");
+      if (!isSitePermission(name)) return;
+      const next = nextPermissionState(permissionState(name));
+      permissionStore.set(permissionOrigin, name, next === "ask" ? undefined : next === "allow");
+      updatePopup(permissionUpdateScript(appLanguage, name, next));
+    }
+    if (actionUrl.hostname === "site-rule-restore") {
+      const index = Number(actionUrl.searchParams.get("i"));
+      const rule = removedElements[index];
+      if (!rule || restoredRules.has(index)) return;
+      restoredRules.add(index);
+      await features.filters.removeRule(rule.line);
+      updatePopup(ruleRestoredScript(index, removedElements.length - restoredRules.size));
+      if (!contents.isDestroyed()) contents.reload();
+    }
     if (actionUrl.hostname === "site-data") await openInternalPage("site-data");
     if (actionUrl.hostname === "adblock-toggle") await setAdblockEnabled(!adblockEnabled);
     if (actionUrl.hostname === "adblock-tab-pause") toggleActiveTabAdblockPause();
@@ -6339,6 +6295,8 @@ const openPageContextMenu = async (
     savePage: "Zapisz stronę jako…", print: "Drukuj stronę…", inspect: "Zbadaj element",
     back: "Wstecz", forward: "Dalej", reload: "Odśwież", forceReload: "Odśwież bez pamięci podręcznej", clearSiteCache: "Wyczyść cache strony i przeładuj",
     savePageTitle: "Zapisz stronę", htmlDocument: "Dokument HTML",
+    highlight: "Zakreśl zaznaczenie", unhighlight: "Usuń zakreślenie", quoteToNote: "Dodaj cytat do notatki", pageToNote: "Dodaj stronę do notatki", noteAdded: "Dodano do notatek", noteFailed: "Nie udało się zapisać notatki",
+    readerView: "Widok czytnika", readLater: "Zapisz na później", pickElement: "Usuń element ze strony",
     viewSource: "Pokaż źródło strony", spelling: "Pisownia", addToDictionary: "Dodaj do słownika", noSuggestions: "Brak sugestii",
   } : {
     title: "Page menu", linkMenu: "Link menu", imageMenu: "Image menu",
@@ -6353,6 +6311,8 @@ const openPageContextMenu = async (
     savePage: "Save page as…", print: "Print page…", inspect: "Inspect element",
     back: "Back", forward: "Forward", reload: "Reload", forceReload: "Reload without cache", clearSiteCache: "Clear site cache and reload",
     savePageTitle: "Save page", htmlDocument: "HTML document",
+    highlight: "Highlight selection", unhighlight: "Remove highlight", quoteToNote: "Add quote to note", pageToNote: "Add page to note", noteAdded: "Added to notes", noteFailed: "Could not save the note",
+    readerView: "Reader view", readLater: "Save for later", pickElement: "Remove an element",
     viewSource: "View page source", spelling: "Spelling", addToDictionary: "Add to dictionary", noSuggestions: "No suggestions",
   };
   const action = (name: string, label: string, shortcut = ""): string =>
@@ -6367,6 +6327,12 @@ const openPageContextMenu = async (
       : [`<span class="menu-item disabled" aria-disabled="true"><span class="menu-label">${escapeHtml(copy.noSuggestions)}</span></span>`];
     sections.push([...suggestionItems, action("context-spell-add", copy.addToDictionary)]);
   }
+  // Highlights, notes, the reading list and the picker write to disk: never offered in a private tab.
+  const hostTab = toHostTab(tab);
+  const isWebPage = isHttpUrl(tab.url) && getFailedUrlForErrorPage(tab.view.webContents.getURL()) === null;
+  const canKeep = isWebPage && !tab.isPrivate;
+  const onHighlight = canKeep && hostTab ? await features.highlights.highlightAt(hostTab, params.x, params.y) : null;
+  if (!mainWindow || mainWindow.isDestroyed() || !tab.view || tab.view.webContents.isDestroyed()) return false;
   const linkUrl = getBookmarkableUrl(params.linkURL);
   if (linkUrl) {
     const items = [
@@ -6396,8 +6362,10 @@ const openPageContextMenu = async (
     sections.push([
       action("context-search-selection", copy.searchSelection),
       action("context-copy-selection", copy.copySelection, "Ctrl+C"),
+      ...(canKeep && !params.isEditable ? [action("context-highlight", copy.highlight), action("context-quote-note", copy.quoteToNote)] : []),
     ]);
   }
+  if (onHighlight) sections.push([action("context-unhighlight", copy.unhighlight)]);
 
   if (params.isEditable) {
     const items: string[] = [];
@@ -6412,7 +6380,7 @@ const openPageContextMenu = async (
 
   const pageUrl = getBookmarkableUrl(tab.url);
   const pageItems: string[] = [];
-  if (pageUrl) pageItems.push(action("context-toggle-bookmark", findBookmarkByUrl(pageUrl) ? copy.removeBookmark : copy.addBookmark, "Ctrl+D"));
+  if (pageUrl) pageItems.push(action("context-toggle-bookmark", features.bookmarks.findByUrl(pageUrl) ? copy.removeBookmark : copy.addBookmark, "Ctrl+D"));
   pageItems.push(action("context-copy-page-address", copy.copyPageAddress));
   if (isShareableTab(tab)) {
     const handoffRows = renderSendRows(handoffCopy(appLanguage), handoff.onlineDevices(), "page", tab.id);
@@ -6424,6 +6392,17 @@ const openPageContextMenu = async (
   if (isHttpUrl(tab.url)) pageItems.push(action("context-view-source", copy.viewSource, "Ctrl+U"));
   pageItems.push(action("context-print", copy.print, "Ctrl+P"));
   sections.push(pageItems);
+
+  if (isWebPage) {
+    sections.push([
+      action("context-reader", copy.readerView),
+      ...(canKeep ? [
+        action("context-read-later", copy.readLater),
+        action("context-page-note", copy.pageToNote),
+        action("context-pick-element", copy.pickElement),
+      ] : []),
+    ]);
+  }
 
   const reloadItems = [action("context-force-reload", copy.forceReload)];
   if (siteCacheOrigin(tab.url)) reloadItems.push(action("context-clear-site-cache", copy.clearSiteCache));
@@ -6496,6 +6475,23 @@ const openPageContextMenu = async (
       case "context-select-all": contents.selectAll(); break;
       case "context-copy-page-address": clipboard.writeText(tab.url); break;
       case "context-toggle-bookmark": await toggleActiveBookmark(); break;
+      case "context-highlight": if (hostTab) await features.highlights.addFromSelection(hostTab); break;
+      case "context-unhighlight": if (hostTab) await features.highlights.removeAt(hostTab, params.x, params.y); break;
+      case "context-quote-note":
+      case "context-page-note":
+        try {
+          const saved = actionUrl.hostname === "context-quote-note"
+            ? await features.notes.appendQuote(selection, tab.url, tab.title)
+            : await features.notes.appendPage(tab.url, tab.title);
+          showToast(saved ? copy.noteAdded : copy.noteFailed);
+        } catch (error) {
+          console.error("Failed to add to a note:", error);
+          showToast(copy.noteFailed);
+        }
+        break;
+      case "context-reader": if (hostTab) await features.reader.openFromTab(hostTab); break;
+      case "context-read-later": if (hostTab) await features.reader.saveFromTab(hostTab); break;
+      case "context-pick-element": if (hostTab) await features.picker.start(hostTab); break;
       case "context-print": contents.print({}); break;
       case "context-inspect": contents.inspectElement(params.x, params.y); break;
       case "context-back": contents.navigationHistory.goBack(); break;
@@ -6593,14 +6589,14 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
     mute: "Wycisz kartę", unmute: "Włącz dźwięk karty", close: "Zamknij kartę",
     keepAwake: "Nie usypiaj karty", allowSleep: "Pozwól usypiać kartę", neverSleepSite: "Nigdy nie usypiaj tej witryny", removeSleepSite: "Usuń z wyjątków usypiania",
     closeOthers: "Zamknij pozostałe karty", closeRight: "Zamknij karty po prawej", reopen: "Przywróć zamkniętą kartę",
-    moveToWorkspace: "Przenieś do przestrzeni",
+    moveToWorkspace: "Przenieś do przestrzeni", archiveTab: "Przenieś do archiwum",
     splitClose: "Zamknij podzielony widok",
   } : {
     title: "Tab menu", duplicate: "Duplicate tab", pin: "Pin tab", unpin: "Unpin tab",
     mute: "Mute tab", unmute: "Unmute tab", close: "Close tab",
     keepAwake: "Never sleep this tab", allowSleep: "Allow this tab to sleep", neverSleepSite: "Never sleep this site", removeSleepSite: "Remove from sleep exceptions",
     closeOthers: "Close other tabs", closeRight: "Close tabs to the right", reopen: "Reopen closed tab",
-    moveToWorkspace: "Move to space",
+    moveToWorkspace: "Move to space", archiveTab: "Move to the archive",
     splitClose: "Close split view",
   };
   const action = (name: string, label: string): string =>
@@ -6629,6 +6625,7 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
       : [buildSplitWithSubmenu(tab.id)],
     [
       action("tab-close", copy.close),
+      ...(!tab.internalKind && !tab.isPrivate && isHttpUrl(tab.url) ? [action("tab-archive", copy.archiveTab)] : []),
       ...(otherClosableTabs.length ? [action("tab-close-others", copy.closeOthers)] : []),
       ...(tabsToRight.length ? [action("tab-close-right", copy.closeRight)] : []),
     ],
@@ -6688,6 +6685,11 @@ const openTabContextMenu = async (tabId: number, anchor: unknown): Promise<boole
         break;
       case "tab-split-close": closeSplit(tabId); break;
       case "tab-close": requestCloseTab(tabId); break;
+      case "tab-archive": {
+        const archived = currentTab ? toHostTab(currentTab) : null;
+        if (archived) await features.archive.archiveNow(archived);
+        break;
+      }
       case "tab-close-others":
         if (currentTab) setActiveTab(currentTab.id);
         for (const entry of [...otherClosableTabs]) requestCloseTab(entry.id);
@@ -7363,6 +7365,18 @@ const buildPaletteItems = (): PaletteItem[] => {
     { id: "open-settings", kind: "command", label: pl ? "Otwórz: Ustawienia" : "Open: Settings", keywords: "otworz ustawienia open settings preferences" },
     { id: "open-about", kind: "command", label: pl ? "Otwórz: O programie" : "Open: About", keywords: "o programie about wersja version aktualizacje updates skroty shortcuts licencje licenses" },
     { id: "show-onboarding", kind: "command", label: pl ? "Pokaż powitanie" : "Show welcome", keywords: "powitanie witaj onboarding welcome intro start pierwsze uruchomienie first run" },
+    { id: "open-bookmarks", kind: "command", label: pl ? "Otwórz: Zakładki" : "Open: Bookmarks", keywords: "otworz zakladki foldery open bookmarks folders" },
+    { id: "open-reading-list", kind: "command", label: pl ? "Otwórz: Do przeczytania" : "Open: Reading list", keywords: "otworz lista do przeczytania na pozniej open reading list read later" },
+    { id: "open-notes", kind: "command", label: pl ? "Otwórz: Notatki" : "Open: Notes", keywords: "otworz notatki markdown tagi open notes tags notebook" },
+    { id: "open-archive", kind: "command", label: pl ? "Otwórz: Archiwum kart" : "Open: Tab archive", keywords: "otworz archiwum kart open tab archive" },
+    ...(isHttpUrl(getActiveTab()?.url ?? "") ? [
+      { id: "reader-view", kind: "command" as const, label: pl ? "Widok czytnika" : "Reader view", keywords: "czytnik tryb czytania artykul reader view article" },
+      ...(getActiveTab()?.isPrivate ? [] : [
+        { id: "read-later", kind: "command" as const, label: pl ? "Zapisz na później" : "Save for later", keywords: "zapisz na pozniej do przeczytania save read later reading list" },
+        { id: "highlight-selection", kind: "command" as const, label: pl ? "Zakreśl zaznaczenie" : "Highlight selection", keywords: "zakresl zaznacz tekst highlight selection marker" },
+        { id: "pick-element", kind: "command" as const, label: pl ? "Usuń element ze strony" : "Remove an element from the page", keywords: "usun element ukryj hide remove element picker" },
+      ]),
+    ] : []),
     { id: "toggle-notes", kind: "command", label: pl ? "Przełącz notatki" : "Toggle notes", hint: "Ctrl+Shift+M", keywords: "notatki notes notatnik" },
     {
       id: "toggle-compact-mode",
@@ -7513,6 +7527,14 @@ const executePaletteCommand = async (id: string): Promise<void> => {
       await setSearchSettings({ engine: "duckduckgo", customUrl: searchSettings.customUrl });
       break;
     case "open-history": await openInternalPage("history"); break;
+    case "open-bookmarks": await openInternalPage("bookmarks"); break;
+    case "open-reading-list": await openInternalPage("reading-list"); break;
+    case "open-notes": await openInternalPage("notes"); break;
+    case "open-archive": await openInternalPage("archive"); break;
+    case "reader-view":
+    case "read-later":
+    case "pick-element":
+    case "highlight-selection": await runPageAction(id); break;
     case "open-downloads": await openInternalPage("downloads"); break;
     case "open-site-data": await openInternalPage("site-data"); break;
     case "open-extensions": await openInternalPage("extensions"); break;
@@ -7551,53 +7573,12 @@ const positionNotesView = (): void => {
   }, getControlsRect(contentWidth)));
 };
 
-const saveNotesContent = async (value: unknown): Promise<boolean> => {
-  if (typeof value !== "string" || value.length > 2_000_000) {
-    return false;
-  }
-
-  notesContent = value;
-  if (!notesFilePath) {
-    return true;
-  }
-
-  try {
-    await fs.mkdir(path.dirname(notesFilePath), { recursive: true });
-    await fs.writeFile(notesFilePath, notesContent, "utf8");
-    return true;
-  } catch (error) {
-    console.error("Failed to save notes:", error);
-    return false;
-  }
-};
-
-const loadNotesContent = async (): Promise<void> => {
-  if (!notesFilePath) {
-    return;
-  }
-
-  try {
-    notesContent = await fs.readFile(notesFilePath, "utf8");
-  } catch {
-    notesContent = "";
-  }
-};
-
 const hideNotesView = (): void => {
   notesVisible = false;
   const view = notesView;
   focusActiveTabView();
   if (view && !view.webContents.isDestroyed()) {
-    // Flush the editor content so nothing typed inside the debounce window is lost; the view itself is only hidden
-    // (reused by the next show, its page resets itself on mb:overlay-open).
-    void view.webContents
-      .executeJavaScript(`document.getElementById('notes-editor')?.value ?? ""`, true)
-      .then(async (value) => {
-        if (typeof value === "string") {
-          await saveNotesContent(value);
-        }
-      })
-      .catch(() => undefined);
+    // Only hidden (its page saves on blur and resets itself on mb:overlay-open).
     hideKeptOverlayView(view);
   }
 };
@@ -7820,6 +7801,8 @@ function openGlance(url: string, sourceTab: TabRecord): boolean {
     isPrivate: () => record.isPrivate,
     goBackOrHome: () => { if (glance === record) closeGlance(); },
     onChanged: refresh,
+    httpFallback: (url, code) => features.privacy.httpFallback(url, code, record.isPrivate),
+    allowHttp: (host) => features.privacy.allowHttp(host, record.isPrivate),
   });
   wireTabUnloadGuard(contents, () => record.sourceTabId, {
     reveal: () => undefined,
@@ -8637,13 +8620,22 @@ const setActiveTab = (id: number): boolean => {
 
   const previousActiveTab = activeTabId === null ? null : tabs.get(activeTabId);
   if (previousActiveTab && previousActiveTab.id !== id) {
+    features.suggest.hide();
+    // Before the view is hidden: a hidden page cannot be captured for its hover preview.
+    const leaving = toHostTab(previousActiveTab);
+    if (leaving) features.previews.onTabLeaving(leaving);
     // Moving between the two panes of one split keeps both visible.
     if (previousActiveTab.view && splitPartnerId !== previousActiveTab.id) {
       // Nie odpinamy widoku: ponownie dodany WebContentsView zostaje czarny (błąd kompozytora),
       // dlatego nieaktywne karty tylko ukrywamy.
       previousActiveTab.view.setVisible(false);
       const previousPartnerId = splitRegistry.partnerOf(previousActiveTab.id);
-      if (previousPartnerId !== null && previousPartnerId !== id) tabs.get(previousPartnerId)?.view?.setVisible(false);
+      if (previousPartnerId !== null && previousPartnerId !== id) {
+        const previousPartner = tabs.get(previousPartnerId);
+        previousPartner?.view?.setVisible(false);
+        // The other pane was on screen all this time too.
+        if (previousPartner) previousPartner.lastActiveAt = Date.now();
+      }
     }
     previousActiveTab.lastActiveAt = Date.now();
   }
@@ -8987,6 +8979,7 @@ const closeTab = (id: number): boolean => {
     detachView(tabToClose.view);
   }
   tabs.delete(id);
+  features.previews.forget(id);
   removeTabFromMruOrder(id);
   // Already-destroyed pages (closed by the user/beforeunload path) have no webContents left.
   const contentsToClose = tabToClose.view?.webContents;
@@ -9145,9 +9138,13 @@ const wireTabEvents = (tab: TabRecord, view: WebContentsView): void => {
     applyGlanceTriggerToContents(contents);
     applySwipeTriggerToContents(contents);
   });
-  contents.on("did-navigate-in-page", () => applySwipeTriggerToContents(contents));
+  contents.on("did-navigate-in-page", () => {
+    applySwipeTriggerToContents(contents);
+    void features.highlights.restore(contents);
+  });
   let lastSwipeAt = 0;
   contents.on("console-message", (event) => {
+    if (features.picker.handleConsoleMessage(contents, String((event as unknown as { message?: unknown }).message ?? ""))) return;
     // Gest dwoma palcami w bok na touchpadzie: wstecz/dalej (jak w przeglądarkach).
     // Reszta tego samego gestu trafia już do nowej strony: przez chwilę ignorujemy kolejne gesty.
     const swipe = parseSwipeMessage((event as unknown as { message?: unknown }).message, glanceNonce);
@@ -9171,6 +9168,8 @@ const wireTabEvents = (tab: TabRecord, view: WebContentsView): void => {
       else contents.loadURL(resolveUrlForLoading(DEFAULT_URL)).catch(logNavigationError);
     },
     onChanged: () => updateTabFromWebContents(tab),
+    httpFallback: (url, code) => features.privacy.httpFallback(url, code, tab.isPrivate),
+    allowHttp: (host) => features.privacy.allowHttp(host, tab.isPrivate),
     onShown: () => {
       // A failed page has nothing to type into: let the user fix the address right away (also after "Try again").
       if (tab.id === activeTabId && !glance && !paletteVisible && !findVisible && !notesVisible
@@ -9258,6 +9257,9 @@ const wireTabEvents = (tab: TabRecord, view: WebContentsView): void => {
     updateTabFromWebContents(tab);
     void updateStartPageBackgroundFromContents(contents);
     void injectUserScriptsIntoContents(contents, "document-idle");
+    void features.highlights.restore(contents);
+    const loadedTab = toHostTab(tab);
+    if (loadedTab) features.previews.onTabLoaded(loadedTab);
     if (!tab.isPrivate) {
       await appendHistory(contents.getURL(), contents.getTitle());
     }
@@ -9331,14 +9333,14 @@ const createTab = (
 
   const initialLoad = internalKind
     ? internalPageDataUrl(internalKind)
-    : resolveUrlForLoading(normalizedInitialUrl);
+    : resolveUrlForLoading(normalizedInitialUrl, isPrivate);
   view.webContents.loadURL(initialLoad).catch(logNavigationError);
 
   return id;
 };
 
 // Przywrócona karta w tle powstaje jako uśpiona (bez widoku) – ładuje się dopiero po aktywacji.
-const createSleepingTab = (entry: { url: string; title: string; pinned: boolean; muted: boolean; keepAwake?: boolean; workspaceId?: string }): number => {
+const createSleepingTab = (entry: { url: string; title: string; pinned: boolean; muted: boolean; keepAwake?: boolean; workspaceId?: string; lastActiveAt?: number }): number => {
   const id = nextTabId++;
   tabs.set(id, {
     id,
@@ -9355,7 +9357,8 @@ const createSleepingTab = (entry: { url: string; title: string; pinned: boolean;
     isAudible: false,
     zoom: 1,
     favicon: null,
-    lastActiveAt: Date.now(),
+    // Not later than now, whatever the file says: the tab archive counts from it.
+    lastActiveAt: Math.min(entry.lastActiveAt ?? Date.now(), Date.now()),
     adblockPaused: false,
     blockedCount: 0,
     workspaceId: entry.workspaceId ?? currentWorkspaceId,
@@ -9471,7 +9474,7 @@ const wakeTab = (tab: TabRecord): WebContentsView | null => {
   tab.lastActiveAt = Date.now();
   tab.isLoading = true;
   broadcastTabsState();
-  view.webContents.loadURL(resolveUrlForLoading(tab.url)).catch(logNavigationError);
+  view.webContents.loadURL(resolveUrlForLoading(tab.url, tab.isPrivate)).catch(logNavigationError);
 
   if (tab.id === activeTabId && mainWindow && !mainWindow.isDestroyed()) {
     attachViewOnTop(view);
@@ -9959,21 +9962,39 @@ const PROMPTED_PERMISSIONS: Record<string, { pl: string; en: string }> = {
   "idle-detection": { pl: "wykrywać bezczynność", en: "detect when you are idle" },
 };
 
-const permissionDecisions = new Map<string, boolean>();
+/** Decisions of one kind of session. `undefined` = ask. */
+type PermissionStore = { get(origin: string, permission: string): boolean | undefined; set(origin: string, permission: string, allowed: boolean | undefined): void };
+const memoryPermissions = (decisions: Map<string, boolean>): PermissionStore => ({
+  get: (origin, permission) => decisions.get(`${origin}|${permission}`),
+  set: (origin, permission, allowed) => {
+    if (allowed === undefined) decisions.delete(`${origin}|${permission}`);
+    else decisions.set(`${origin}|${permission}`, allowed);
+  },
+});
 const privatePermissionDecisions = new Map<string, boolean>();
+const privatePermissions = memoryPermissions(privatePermissionDecisions);
+// Plain http sites are never stored (anyone on the network could speak for them): until the app closes only.
+const sessionPermissions = memoryPermissions(new Map());
+const sitePermissions: PermissionStore = {
+  get: (origin, permission) => (isPersistableOrigin(origin) ? features.privacy.permission(origin, permission) : sessionPermissions.get(origin, permission)),
+  set: (origin, permission, allowed) => {
+    if (!isPersistableOrigin(origin)) sessionPermissions.set(origin, permission, allowed);
+    else features.privacy.setPermission(origin, permission, allowed === undefined ? "ask" : allowed ? "allow" : "block");
+  },
+};
 const pendingPermissionPrompts = new Map<string, Promise<boolean>>();
 
 const promptForPermission = (
   origin: string,
   permission: string,
-  decisions: Map<string, boolean>,
+  decisions: PermissionStore,
   scope: string,
   tabId: number,
   owner: WebContents,
 ): Promise<boolean> => {
   const key = `${origin}|${permission}`;
   const pendingKey = `${scope}|${key}`;
-  const known = decisions.get(key);
+  const known = decisions.get(origin, permission);
   if (known !== undefined) {
     return Promise.resolve(known);
   }
@@ -9992,12 +10013,13 @@ const promptForPermission = (
   const onDestroyed = (): void => controller.abort();
   owner.once("destroyed", onDestroyed);
 
-  // Allow / Block are remembered until the app closes; dismissing (Escape, tab closed) denies without storing.
-  const prompt = overlay.request(buildPermissionRequest(appLanguage, tabId, origin, label[appLanguage]), controller.signal)
+  // Allow / Block are remembered (see sitePermissions); dismissing (Escape, tab closed) denies without storing.
+  const lasting = scope === "private" ? "private" : isPersistableOrigin(origin) ? "stored" : "session";
+  const prompt = overlay.request(buildPermissionRequest(appLanguage, tabId, origin, label[appLanguage], lasting), controller.signal)
     .then((result) => {
       if (result.action === "dismiss") return false;
       const allowed = result.action === "primary";
-      decisions.set(key, allowed);
+      decisions.set(origin, permission, allowed);
       return allowed;
     })
     .catch(() => false)
@@ -10020,7 +10042,7 @@ const getPermissionOrigin = (url: string): string | null => {
 
 function setupPermissionHandlers(
   targetSession: Electron.Session,
-  decisions: Map<string, boolean> = permissionDecisions,
+  decisions: PermissionStore = sitePermissions,
   scope: string = "default",
 ): void {
   targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
@@ -10043,7 +10065,7 @@ function setupPermissionHandlers(
     }
     // Electron potrafi podać origin z końcowym "/", a decyzje są zapisane jako URL.origin.
     const origin = getPermissionOrigin(requestingOrigin) ?? requestingOrigin;
-    return decisions.get(`${origin}|${permission}`) === true;
+    return decisions.get(origin, permission) === true;
   });
 }
 
@@ -10168,6 +10190,168 @@ const onTrusted = (
     }
   });
 };
+
+// ── Feature modules (features.ts) ───────────────────────────────────────────
+const toHostTab = (tab: TabRecord): HostTab | null => tab.internalKind ? null : {
+  id: tab.id,
+  url: tab.url,
+  title: tab.title,
+  isPrivate: tab.isPrivate,
+  isPinned: tab.isPinned,
+  keepAwake: tab.keepAwake,
+  isAudible: tab.isAudible,
+  isSleeping: tab.isSleeping,
+  lastActiveAt: tab.id === activeTabId || isSplitPartnerOfActive(tab.id) ? Date.now() : tab.lastActiveAt,
+  workspaceId: tab.workspaceId,
+  contents: getTabContents(tab) ?? null,
+};
+
+const featureHost: FeatureHost = {
+  language: () => appLanguage,
+  dataPath: (name) => path.join(app.getPath("userData"), name),
+  writeJson: (filePath, value) => writeJsonAtomically(filePath, value),
+  handle: (channel, listener) => handleTrusted(channel, listener),
+  on: (channel, listener) => onTrusted(channel, listener),
+  pushToPage: (kind, channel, data) => {
+    const targets = isInternalKind(kind) ? getInternalTabs(kind).map((tab) => getTabContents(tab)) : [];
+    // The notes side panel shows the same notebook as the page.
+    if (kind === "notes" && notesView) targets.push(notesView.webContents);
+    for (const target of targets) if (target && !target.isDestroyed()) target.send(channel, data);
+  },
+  openInternalPage: async (kind) => { if (isInternalKind(kind)) await openInternalPage(kind); },
+  toast: (message) => showToast(message),
+  confirm: (title, message, confirmLabel, onConfirm) => openMessagePopup(title, message, onConfirm && {
+    label: confirmLabel ?? "OK", onConfirm, dismissLabel: appLanguage === "pl" ? "Anuluj" : "Cancel",
+  }),
+  openUrl: (url, options = {}) => { createTab(url, !options.background, options.isPrivate ?? false); },
+  activeTab: () => {
+    const tab = getActiveTab();
+    return tab ? toHostTab(tab) : null;
+  },
+  allTabs: () => getAllOrderedTabRecords().flatMap((tab) => toHostTab(tab) ?? []),
+  tabOf: (contents) => {
+    const tab = Array.from(tabs.values()).find((entry) => entry.view?.webContents === contents);
+    return tab ? toHostTab(tab) : null;
+  },
+  activateTab: (tabId) => { if (setActiveTab(tabId)) focusActiveTabView(); },
+  // An open page may still ask "Leave site?".
+  closeTab: (tabId) => { requestCloseTab(tabId); },
+  window: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+};
+
+/** Overlay views of the feature modules (suggestions, tab preview card): built once, then only hidden. */
+const featureOverlays = new Set<WebContentsView>();
+const createFeatureOverlay = (trusted: boolean): WebContentsView | null => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const view = new WebContentsView({
+    webPreferences: {
+      ...(trusted ? { preload: path.join(__dirname, "preload.js") } : {}),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  trackThemedContents(view.webContents);
+  view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  view.webContents.on("will-navigate", (event) => event.preventDefault());
+  featureOverlays.add(view);
+  if (!trusted) passiveOverlays.add(view);
+  view.webContents.once("destroyed", () => featureOverlays.delete(view));
+  return view;
+};
+
+const showFeatureOverlay = (view: WebContentsView, bounds: Electron.Rectangle): void => {
+  if (!mainWindow || mainWindow.isDestroyed() || view.webContents.isDestroyed()) return;
+  // A preview must not push an open menu away.
+  if (passiveOverlays.has(view) && isPopupVisible()) return;
+  view.setBounds(bounds);
+  view.setVisible(true);
+  attachViewOnTop(view);
+};
+
+const hideFeatureOverlay = (view: WebContentsView): void => {
+  if (view.webContents.isDestroyed()) return;
+  view.setVisible(false);
+  view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  shellOverlay.removeView(view);
+};
+
+/** Opens what was typed (or picked) in the address bar in the active tab. */
+const navigateActiveTab = async (rawInput: unknown): Promise<boolean> => {
+  if (typeof rawInput !== "string") return false;
+  let input = rawInput;
+  const internalTarget = parseInternalPageUrl(input);
+  if (internalTarget) {
+    await openInternalPage(internalTarget);
+    return true;
+  }
+  if (isInternalSchemeInput(input) && input.trim().replace(/\/$/, "") !== START_PAGE_URL) {
+    // "monobrowser://settingshttps://example.com" (typed after the old text): use the URL, otherwise ignore the input.
+    const recovered = recoverEmbeddedUrl(input);
+    if (!recovered) return false;
+    input = recovered;
+  }
+
+  let tab = getActiveTab();
+  if (!tab) {
+    // Brak kart (po zamknięciu ostatniej) – wpisanie adresu otwiera nową kartę.
+    recordSearchIfQuery(input, false);
+    openNewTab(normalizeInputToUrl(input));
+    return true;
+  }
+
+  if (tab.internalKind) {
+    // Karta wewnętrzna nigdy nie ładuje stron z internetu (ma most preload).
+    recordSearchIfQuery(input, tab.isPrivate);
+    openNewTab(normalizeInputToUrl(input), tab.isPrivate);
+    return true;
+  }
+
+  if (!tab.view) {
+    wakeTab(tab);
+  }
+
+  const contents = getTabContents(tab);
+  if (!contents) {
+    return false;
+  }
+
+  try {
+    const normalizedUrl = normalizeInputToUrl(input);
+    recordSearchIfQuery(input, tab.isPrivate);
+    tab.url = normalizedUrl;
+    await contents.loadURL(resolveUrlForLoading(normalizedUrl, tab.isPrivate));
+  } catch (err: unknown) {
+    // Ignorujemy ERR_ABORTED, ponieważ występuje naturalnie podczas szybkiej nawigacji lub przekierowań na stronach
+    if (getErrorCode(err) !== "ERR_ABORTED") {
+      console.error("Navigation failed:", err);
+    }
+  }
+
+  updateTabFromWebContents(tab);
+  return true;
+};
+
+const createFeatureModules = (): Features => createFeatures(featureHost, {
+  history: () => historyEntries,
+  navigate: (input) => {
+    void navigateActiveTab(input);
+    focusActiveTabView();
+  },
+  createOverlay: createFeatureOverlay,
+  showOverlay: showFeatureOverlay,
+  hideOverlay: hideFeatureOverlay,
+  contentSize: () => {
+    const [width, height] = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getContentSize() : [0, 0];
+    return { width, height };
+  },
+  areaFor: (anchor, sender) => {
+    if (compactChrome?.getContents()?.id !== sender.id) return anchor;
+    const origin = compactChrome.getOrigin();
+    return { ...anchor, x: anchor.x + origin.x, y: anchor.y + origin.y };
+  },
+  rebuildFilters: rebuildAdblockFilters,
+});
 
 // ── Przesyłanie kart między urządzeniami (handoff) i wspólne przestrzenie ────
 // Logika: handoff-runtime.ts (+ handoff/*); tu tylko most do kart, przestrzeni, monitów i okien.
@@ -10446,60 +10630,7 @@ const registerIpc = (): void => {
     return true;
   });
 
-  handleTrusted("nav:go", async (_event, rawInput: string) => {
-    if (typeof rawInput !== "string") return false;
-    let input = rawInput;
-    const internalTarget = parseInternalPageUrl(input);
-    if (internalTarget) {
-      await openInternalPage(internalTarget);
-      return true;
-    }
-    if (isInternalSchemeInput(input) && input.trim().replace(/\/$/, "") !== START_PAGE_URL) {
-      // "monobrowser://settingshttps://example.com" (typed after the old text): use the URL, otherwise ignore the input.
-      const recovered = recoverEmbeddedUrl(input);
-      if (!recovered) return false;
-      input = recovered;
-    }
-
-    let tab = getActiveTab();
-    if (!tab) {
-      // Brak kart (po zamknięciu ostatniej) – wpisanie adresu otwiera nową kartę.
-      recordSearchIfQuery(input, false);
-      openNewTab(normalizeInputToUrl(input));
-      return true;
-    }
-
-    if (tab.internalKind) {
-      // Karta wewnętrzna nigdy nie ładuje stron z internetu (ma most preload).
-      recordSearchIfQuery(input, tab.isPrivate);
-      openNewTab(normalizeInputToUrl(input), tab.isPrivate);
-      return true;
-    }
-
-    if (!tab.view) {
-      wakeTab(tab);
-    }
-
-    const contents = getTabContents(tab);
-    if (!contents) {
-      return false;
-    }
-
-    try {
-      const normalizedUrl = normalizeInputToUrl(input);
-      recordSearchIfQuery(input, tab.isPrivate);
-      tab.url = normalizedUrl;
-      await contents.loadURL(resolveUrlForLoading(normalizedUrl));
-    } catch (err: unknown) {
-      // Ignorujemy ERR_ABORTED, ponieważ występuje naturalnie podczas szybkiej nawigacji lub przekierowań na stronach
-      if (getErrorCode(err) !== "ERR_ABORTED") {
-        console.error("Navigation failed:", err);
-      }
-    }
-    
-    updateTabFromWebContents(tab);
-    return true;
-  });
+  handleTrusted("nav:go", (_event, rawInput: unknown) => navigateActiveTab(rawInput));
 
   handleTrusted("nav:back", async () => {
     const contents = getTabContents(getActiveTab());
@@ -10729,8 +10860,6 @@ const registerIpc = (): void => {
     toggleNotesView();
     return true;
   });
-  handleTrusted("notes:get", () => notesContent);
-  handleTrusted("notes:save", async (_event, value: unknown) => saveNotesContent(value));
 
   handleTrusted("layout:set-viewport", (event, rect: unknown) => {
     const { x, y, right } = (typeof rect === "object" && rect !== null ? rect : {}) as { x?: unknown; y?: unknown; right?: unknown };
@@ -11256,8 +11385,10 @@ const createMainWindow = async (
   mainWindow.on("leave-full-screen", () => { sendFullscreen(false); updateTitleBarOverlay(); relayoutViews(); });
   installControlsAutoHide(mainWindow);
 
+  mainWindow.on("blur", () => features.hideOverlays());
   mainWindow.on("resize", () => {
     closePopup(false, false);
+    features.hideOverlays();
     syncControlsFrame();
     applyActiveViewBounds();
     compactChrome?.refresh();
@@ -11339,6 +11470,9 @@ const createMainWindow = async (
     if (notesView && !notesView.webContents.isDestroyed()) notesView.webContents.close();
     notesView = null;
     notesVisible = false;
+    features.hideOverlays();
+    for (const view of featureOverlays) if (!view.webContents.isDestroyed()) view.webContents.close();
+    featureOverlays.clear();
     closeGlance(false);
     activePopup = null;
     syncPopupOverlayFlag();
@@ -11552,7 +11686,6 @@ const bootstrap = async (): Promise<void> => {
   const activeHardLimit = getActiveHardLimitMb();
   if (activeHardLimit) limitOwnScopeIfNeeded(activeHardLimit);
   historyFilePath = path.join(app.getPath("userData"), "history.json");
-  bookmarksFilePath = path.join(app.getPath("userData"), "bookmarks.json");
   userscriptsFilePath = path.join(app.getPath("userData"), "userscripts.json");
   downloadsFilePath = path.join(app.getPath("userData"), "downloads.json");
   siteOriginsFilePath = path.join(app.getPath("userData"), "site-origins.json");
@@ -11567,7 +11700,6 @@ const bootstrap = async (): Promise<void> => {
   adblockSettingsFilePath = path.join(app.getPath("userData"), "adblock-settings.json");
   adblockExceptionsFilePath = path.join(app.getPath("userData"), "adblock-exceptions.json");
   adblockEngineCachePath = path.join(app.getPath("userData"), "adblock-engine.bin");
-  notesFilePath = path.join(app.getPath("userData"), "notes.md");
   statsFilePath = path.join(app.getPath("userData"), "stats.json");
   sessionFilePath = path.join(app.getPath("userData"), "session.json");
   animationSettingsFilePath = path.join(app.getPath("userData"), "animation-settings.json");
@@ -11580,13 +11712,13 @@ const bootstrap = async (): Promise<void> => {
 
   // Dane użytkownika czytamy równolegle z ustawieniami (ścieżki są już ustawione); czekamy na nie niżej, przed
   // pierwszym zapisem/odczytem, żeby nic nie nadpisało plików pustą listą.
+  features = createFeatureModules();
   const persistentDataLoad = Promise.all([
     loadHistory(),
-    loadBookmarks(),
+    features.load(),
     loadUserScripts(),
     loadDownloads(),
     loadSiteOrigins(),
-    loadNotesContent(),
     loadStats(),
   ]);
 
@@ -11672,6 +11804,7 @@ const bootstrap = async (): Promise<void> => {
     scheduleAutoUpdateChecks();
     // Device handoff: the network listener only starts when the user enabled it.
     void handoff.init().catch((error) => console.warn("Handoff init failed:", error));
+    void features.start().catch((error) => console.error("Feature modules failed to start:", error));
   });
 };
 
@@ -11715,6 +11848,21 @@ app.on("before-quit", () => {
   if (statsDirty) {
     void saveStats();
   }
+});
+
+// The last edits go to the sync file (and unfinished writes to disk) before the process ends; a few seconds at most.
+let quitWorkDone = false;
+app.on("will-quit", (event) => {
+  // An update restarts the app within seconds: unsent edits then go out with the first sync of the new version.
+  if (quitWorkDone || quittingForUpdate || !features) return;
+  event.preventDefault();
+  void features.shutdown()
+    .then(() => Promise.allSettled([...jsonWriteQueues.values()]))
+    .catch((error) => console.error("Shutdown work failed:", error))
+    .finally(() => {
+      quitWorkDone = true;
+      app.quit();
+    });
 });
 
 app.on("window-all-closed", () => {

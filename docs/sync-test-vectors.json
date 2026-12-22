@@ -1,0 +1,2009 @@
+{
+ "version": 1,
+ "conflictKeyRule": "when conflictKey is true it returns \"copy-\" + value",
+ "merge": [
+  {
+   "name": "first sync unites both sides",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [
+    [
+     "a",
+     "A"
+    ],
+    [
+     "both",
+     "local"
+    ]
+   ],
+   "remote": [
+    [
+     "b",
+     "B",
+     100
+    ],
+    [
+     "both",
+     "remote",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A"
+     ],
+     [
+      "both",
+      "local"
+     ],
+     [
+      "b",
+      "B"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A",
+      1000000000
+     ],
+     [
+      "both",
+      "local",
+      1000000000
+     ],
+     [
+      "b",
+      "B",
+      100
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "remote changes come in",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ],
+    [
+     "b",
+     "B"
+    ]
+   ],
+   "local": [
+    [
+     "a",
+     "A"
+    ],
+    [
+     "b",
+     "B"
+    ]
+   ],
+   "remote": [
+    [
+     "a",
+     "A2",
+     200
+    ],
+    [
+     "b",
+     null,
+     200
+    ],
+    [
+     "c",
+     "C",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A2"
+     ],
+     [
+      "c",
+      "C"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A2",
+      200
+     ],
+     [
+      "b",
+      null,
+      200
+     ],
+     [
+      "c",
+      "C",
+      100
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "local changes go out",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ],
+    [
+     "b",
+     "B"
+    ]
+   ],
+   "local": [
+    [
+     "a",
+     "A edited"
+    ],
+    [
+     "c",
+     "C"
+    ]
+   ],
+   "remote": [
+    [
+     "a",
+     "A",
+     100
+    ],
+    [
+     "b",
+     "B",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A edited"
+     ],
+     [
+      "c",
+      "C"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A edited",
+      1000000000
+     ],
+     [
+      "c",
+      "C",
+      1000000000
+     ],
+     [
+      "b",
+      null,
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 1
+   }
+  },
+  {
+   "name": "deleted here stays deleted although the file has it",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "x",
+     "X"
+    ]
+   ],
+   "local": [],
+   "remote": [
+    [
+     "x",
+     "X",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "x",
+      null,
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 1
+   }
+  },
+  {
+   "name": "a reset file gets everything back",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "local": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "remote": [],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A",
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "old tombstones expire",
+   "now": 63072000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [],
+   "remote": [
+    [
+     "old",
+     null,
+     0
+    ],
+    [
+     "new",
+     null,
+     63071999000
+    ]
+   ],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "new",
+      null,
+      63071999000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "a tombstone exactly 365 days old is kept",
+   "now": 34560000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [],
+   "remote": [
+    [
+     "edge",
+     null,
+     3024000000
+    ]
+   ],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "edge",
+      null,
+      3024000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "nothing to do",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "local": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "remote": [
+    [
+     "a",
+     "A",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A",
+      100
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "the same edit on both sides is no conflict",
+   "now": 1000000000,
+   "conflictKey": true,
+   "base": [
+    [
+     "n",
+     "old"
+    ]
+   ],
+   "local": [
+    [
+     "n",
+     "new"
+    ]
+   ],
+   "remote": [
+    [
+     "n",
+     "new",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "n",
+      "new"
+     ]
+    ],
+    "remote": [
+     [
+      "n",
+      "new",
+      100
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "an edit elsewhere beats a deletion here",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "n",
+     "old"
+    ]
+   ],
+   "local": [],
+   "remote": [
+    [
+     "n",
+     "edited",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "n",
+      "edited"
+     ]
+    ],
+    "remote": [
+     [
+      "n",
+      "edited",
+      100
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "edited on two devices: the other text is kept as a copy",
+   "now": 1000000000,
+   "conflictKey": true,
+   "base": [
+    [
+     "n",
+     "old"
+    ]
+   ],
+   "local": [
+    [
+     "n",
+     "mine"
+    ]
+   ],
+   "remote": [
+    [
+     "n",
+     "theirs",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "n",
+      "mine"
+     ],
+     [
+      "copy-theirs",
+      "theirs"
+     ]
+    ],
+    "remote": [
+     [
+      "n",
+      "mine",
+      1000000000
+     ],
+     [
+      "copy-theirs",
+      "theirs",
+      1000000000
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "no second copy when the copy key is already known",
+   "now": 1000000000,
+   "conflictKey": true,
+   "base": [
+    [
+     "n",
+     "old"
+    ]
+   ],
+   "local": [
+    [
+     "n",
+     "mine"
+    ],
+    [
+     "copy-theirs",
+     "theirs"
+    ]
+   ],
+   "remote": [
+    [
+     "n",
+     "theirs",
+     100
+    ],
+    [
+     "copy-theirs",
+     "theirs",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "n",
+      "mine"
+     ],
+     [
+      "copy-theirs",
+      "theirs"
+     ]
+    ],
+    "remote": [
+     [
+      "n",
+      "mine",
+      1000000000
+     ],
+     [
+      "copy-theirs",
+      "theirs",
+      100
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "edited on two devices without a conflict key: this device wins",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "n",
+     "old"
+    ]
+   ],
+   "local": [
+    [
+     "n",
+     "mine"
+    ]
+   ],
+   "remote": [
+    [
+     "n",
+     "theirs",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "n",
+      "mine"
+     ]
+    ],
+    "remote": [
+     [
+      "n",
+      "mine",
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "added differently on two devices is a conflict too",
+   "now": 1000000000,
+   "conflictKey": true,
+   "base": [],
+   "local": [
+    [
+     "n",
+     "mine"
+    ]
+   ],
+   "remote": [
+    [
+     "n",
+     "theirs",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "n",
+      "mine"
+     ],
+     [
+      "copy-theirs",
+      "theirs"
+     ]
+    ],
+    "remote": [
+     [
+      "n",
+      "mine",
+      1000000000
+     ],
+     [
+      "copy-theirs",
+      "theirs",
+      1000000000
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "deleted on both sides",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "local": [],
+   "remote": [
+    [
+     "a",
+     null,
+     100
+    ]
+   ],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "a",
+      null,
+      100
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "an edit here beats a deletion elsewhere",
+   "now": 1000000000,
+   "conflictKey": true,
+   "base": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "local": [
+    [
+     "a",
+     "A2"
+    ]
+   ],
+   "remote": [
+    [
+     "a",
+     null,
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A2"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A2",
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "deleted elsewhere, unchanged here",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "local": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "remote": [
+    [
+     "a",
+     null,
+     100
+    ]
+   ],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "a",
+      null,
+      100
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "data lost here comes back when its base is forgotten",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [],
+   "remote": [
+    [
+     "a",
+     "A",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "a",
+      "A"
+     ]
+    ],
+    "remote": [
+     [
+      "a",
+      "A",
+      100
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "deleted here and missing from the file leaves a tombstone",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "local": [],
+   "remote": [],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "a",
+      null,
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "everything empty",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [],
+   "remote": [],
+   "expected": {
+    "local": [],
+    "remote": [],
+    "localChanged": false,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "keys that are special in JavaScript",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [
+    [
+     "__proto__",
+     "P"
+    ]
+   ],
+   "remote": [
+    [
+     "constructor",
+     "C",
+     100
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "__proto__",
+      "P"
+     ],
+     [
+      "constructor",
+      "C"
+     ]
+    ],
+    "remote": [
+     [
+      "__proto__",
+      "P",
+      1000000000
+     ],
+     [
+      "constructor",
+      "C",
+      100
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "key order: local, then the file, then the base",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "gone",
+     "G"
+    ]
+   ],
+   "local": [
+    [
+     "z",
+     "Z"
+    ],
+    [
+     "a",
+     "A"
+    ]
+   ],
+   "remote": [
+    [
+     "m",
+     "M",
+     1
+    ],
+    [
+     "a",
+     "A",
+     2
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "z",
+      "Z"
+     ],
+     [
+      "a",
+      "A"
+     ],
+     [
+      "m",
+      "M"
+     ]
+    ],
+    "remote": [
+     [
+      "z",
+      "Z",
+      1000000000
+     ],
+     [
+      "a",
+      "A",
+      2
+     ],
+     [
+      "m",
+      "M",
+      1
+     ],
+     [
+      "gone",
+      null,
+      1000000000
+     ]
+    ],
+    "localChanged": true,
+    "remoteChanged": true,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "an empty value is a value (folders)",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [],
+   "local": [
+    [
+     "d",
+     ""
+    ]
+   ],
+   "remote": [
+    [
+     "d",
+     "",
+     5
+    ]
+   ],
+   "expected": {
+    "local": [
+     [
+      "d",
+      ""
+     ]
+    ],
+    "remote": [
+     [
+      "d",
+      "",
+      5
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": false,
+    "deletions": 0
+   }
+  },
+  {
+   "name": "a deleted empty value is a deletion",
+   "now": 1000000000,
+   "conflictKey": false,
+   "base": [
+    [
+     "d",
+     ""
+    ]
+   ],
+   "local": [],
+   "remote": [
+    [
+     "d",
+     "",
+     5
+    ]
+   ],
+   "expected": {
+    "local": [],
+    "remote": [
+     [
+      "d",
+      null,
+      1000000000
+     ]
+    ],
+    "localChanged": false,
+    "remoteChanged": true,
+    "deletions": 1
+   }
+  }
+ ],
+ "massDeletion": [
+  {
+   "deletions": 12,
+   "synced": 12,
+   "expected": true
+  },
+  {
+   "deletions": 9,
+   "synced": 9,
+   "expected": false
+  },
+  {
+   "deletions": 12,
+   "synced": 100,
+   "expected": false
+  },
+  {
+   "deletions": 10,
+   "synced": 20,
+   "expected": true
+  },
+  {
+   "deletions": 10,
+   "synced": 21,
+   "expected": false
+  }
+ ],
+ "rebase": [
+  {
+   "name": "edits made while syncing stay",
+   "seen": [
+    [
+     "a",
+     "1"
+    ],
+    [
+     "b",
+     "1"
+    ],
+    [
+     "gone",
+     "1"
+    ],
+    [
+     "same",
+     "1"
+    ]
+   ],
+   "merged": [
+    [
+     "a",
+     "2"
+    ],
+    [
+     "b",
+     "2"
+    ],
+    [
+     "same",
+     "1"
+    ],
+    [
+     "in",
+     "new"
+    ]
+   ],
+   "current": [
+    [
+     "a",
+     "edited"
+    ],
+    [
+     "b",
+     "1"
+    ],
+    [
+     "gone",
+     "1"
+    ],
+    [
+     "same",
+     "edited"
+    ],
+    [
+     "mine",
+     "x"
+    ]
+   ],
+   "expected": {
+    "values": [
+     [
+      "a",
+      "edited"
+     ],
+     [
+      "b",
+      "2"
+     ],
+     [
+      "same",
+      "edited"
+     ],
+     [
+      "mine",
+      "x"
+     ],
+     [
+      "in",
+      "new"
+     ]
+    ],
+    "skipped": [
+     "a"
+    ]
+   }
+  },
+  {
+   "name": "nothing edited: the merged values as they are",
+   "seen": [
+    [
+     "a",
+     "1"
+    ]
+   ],
+   "merged": [
+    [
+     "b",
+     "2"
+    ],
+    [
+     "a",
+     "1"
+    ]
+   ],
+   "current": [
+    [
+     "a",
+     "1"
+    ]
+   ],
+   "expected": {
+    "values": [
+     [
+      "b",
+      "2"
+     ],
+     [
+      "a",
+      "1"
+     ]
+    ],
+    "skipped": []
+   }
+  }
+ ],
+ "decode": [
+  {
+   "name": "a new (blank) file is an empty sync",
+   "text": "  ",
+   "unfinished": null,
+   "expected": {
+    "updatedBy": "",
+    "collections": []
+   }
+  },
+  {
+   "name": "missing fields take their defaults",
+   "text": "{}",
+   "unfinished": null,
+   "expected": {
+    "updatedBy": "",
+    "collections": []
+   }
+  },
+  {
+   "name": "another format",
+   "text": "{\"format\":\"something-else\"}",
+   "unfinished": null,
+   "expected": null
+  },
+  {
+   "name": "not JSON",
+   "text": "not json",
+   "unfinished": null,
+   "expected": null
+  },
+  {
+   "name": "unknown fields are ignored",
+   "text": "{\"format\":\"monobrowser-sync\",\"version\":1,\"extra\":[1],\"updatedAt\":5,\"updatedBy\":\"Pixel\",\"collections\":{\"notes\":{\"n\":{\"v\":\"text\",\"t\":100},\"d\":{\"v\":null,\"t\":100}}}}",
+   "unfinished": null,
+   "expected": {
+    "updatedBy": "Pixel",
+    "collections": [
+     [
+      "notes",
+      [
+       [
+        "n",
+        "text",
+        100
+       ],
+       [
+        "d",
+        null,
+        100
+       ]
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "an emptied file is read from the unfinished copy",
+   "text": "",
+   "unfinished": "{\"format\":\"monobrowser-sync\",\"version\":1,\"updatedAt\":5,\"updatedBy\":\"Pixel\",\"collections\":{\"notes\":{\"n\":{\"v\":\"text\",\"t\":100},\"d\":{\"v\":null,\"t\":100}}}}",
+   "expected": {
+    "updatedBy": "Pixel",
+    "collections": [
+     [
+      "notes",
+      [
+       [
+        "n",
+        "text",
+        100
+       ],
+       [
+        "d",
+        null,
+        100
+       ]
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a cut off file is read from the unfinished copy",
+   "text": "{\"format\":\"monobrowser-sync\",\"version\":1,\"updatedAt\":5,\"updatedBy\":\"Pixel\"",
+   "unfinished": "{\"format\":\"monobrowser-sync\",\"version\":1,\"updatedAt\":5,\"updatedBy\":\"Pixel\",\"collections\":{\"notes\":{\"n\":{\"v\":\"text\",\"t\":100},\"d\":{\"v\":null,\"t\":100}}}}",
+   "expected": {
+    "updatedBy": "Pixel",
+    "collections": [
+     [
+      "notes",
+      [
+       [
+        "n",
+        "text",
+        100
+       ],
+       [
+        "d",
+        null,
+        100
+       ]
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "another device wrote since",
+   "text": "{\"format\":\"monobrowser-sync\",\"version\":1,\"updatedAt\":5,\"updatedBy\":\"PC\",\"collections\":{\"notes\":{\"n\":{\"v\":\"text\",\"t\":100},\"d\":{\"v\":null,\"t\":100}}}}",
+   "unfinished": "{\"format\":\"monobrowser-sync\",\"version\":1,\"updatedAt\":5,\"updatedBy\":\"Pixel\",\"collections\":{\"notes\":{\"n\":{\"v\":\"text\",\"t\":100},\"d\":{\"v\":null,\"t\":100}}}}",
+   "expected": {
+    "updatedBy": "PC",
+    "collections": [
+     [
+      "notes",
+      [
+       [
+        "n",
+        "text",
+        100
+       ],
+       [
+        "d",
+        null,
+        100
+       ]
+      ]
+     ]
+    ]
+   }
+  }
+ ],
+ "bookmarks": {
+  "toCollections": [
+   {
+    "name": "tree to keys",
+    "current": {
+     "folders": [
+      {
+       "id": "2",
+       "name": "Work",
+       "parentId": null
+      },
+      {
+       "id": "3",
+       "name": "Dev",
+       "parentId": "2"
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "1",
+       "url": "https://top.com/",
+       "title": "Top",
+       "folderId": null,
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://kotlinlang.org/",
+       "title": "Kotlin",
+       "folderId": "3",
+       "createdAt": 1
+      },
+      {
+       "id": "5",
+       "url": "https://jira.example/",
+       "title": "Jira",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "expected": [
+     [
+      "f\u001eWork",
+      ""
+     ],
+     [
+      "f\u001eWork\u001fDev",
+      ""
+     ],
+     [
+      "b\u001e\u001f\u001fhttps://top.com/",
+      "Top"
+     ],
+     [
+      "b\u001eWork\u001fDev\u001f\u001fhttps://kotlinlang.org/",
+      "Kotlin"
+     ],
+     [
+      "b\u001eWork\u001f\u001fhttps://jira.example/",
+      "Jira"
+     ]
+    ]
+   },
+   {
+    "name": "two sibling folders of one name share a key",
+    "current": {
+     "folders": [
+      {
+       "id": "1",
+       "name": "A",
+       "parentId": null
+      },
+      {
+       "id": "2",
+       "name": "A",
+       "parentId": null
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "3",
+       "url": "https://one.example/",
+       "title": "One",
+       "folderId": "1",
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://two.example/",
+       "title": "Two",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "expected": [
+     [
+      "f\u001eA",
+      ""
+     ],
+     [
+      "b\u001eA\u001f\u001fhttps://one.example/",
+      "One"
+     ],
+     [
+      "b\u001eA\u001f\u001fhttps://two.example/",
+      "Two"
+     ]
+    ]
+   },
+   {
+    "name": "empty",
+    "current": {
+     "folders": [],
+     "bookmarks": []
+    },
+    "expected": []
+   }
+  ],
+  "fromCollections": [
+   {
+    "name": "round trip keeps ids and order",
+    "current": {
+     "folders": [
+      {
+       "id": "2",
+       "name": "Work",
+       "parentId": null
+      },
+      {
+       "id": "3",
+       "name": "Dev",
+       "parentId": "2"
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "1",
+       "url": "https://top.com/",
+       "title": "Top",
+       "folderId": null,
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://kotlinlang.org/",
+       "title": "Kotlin",
+       "folderId": "3",
+       "createdAt": 1
+      },
+      {
+       "id": "5",
+       "url": "https://jira.example/",
+       "title": "Jira",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "values": [
+     [
+      "f\u001eWork",
+      ""
+     ],
+     [
+      "f\u001eWork\u001fDev",
+      ""
+     ],
+     [
+      "b\u001e\u001f\u001fhttps://top.com/",
+      "Top"
+     ],
+     [
+      "b\u001eWork\u001fDev\u001f\u001fhttps://kotlinlang.org/",
+      "Kotlin"
+     ],
+     [
+      "b\u001eWork\u001f\u001fhttps://jira.example/",
+      "Jira"
+     ]
+    ],
+    "expected": {
+     "folders": [
+      [
+       [
+        "Work"
+       ],
+       "2"
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "3"
+      ]
+     ],
+     "bookmarks": [
+      [
+       [],
+       "https://top.com/",
+       "Top",
+       "1"
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "https://kotlinlang.org/",
+       "Kotlin",
+       "4"
+      ],
+      [
+       [
+        "Work"
+       ],
+       "https://jira.example/",
+       "Jira",
+       "5"
+      ]
+     ]
+    }
+   },
+   {
+    "name": "another device's tree is rebuilt",
+    "current": {
+     "folders": [],
+     "bookmarks": []
+    },
+    "values": [
+     [
+      "f\u001eWork",
+      ""
+     ],
+     [
+      "f\u001eWork\u001fDev",
+      ""
+     ],
+     [
+      "b\u001e\u001f\u001fhttps://top.com/",
+      "Top"
+     ],
+     [
+      "b\u001eWork\u001fDev\u001f\u001fhttps://kotlinlang.org/",
+      "Kotlin"
+     ],
+     [
+      "b\u001eWork\u001f\u001fhttps://jira.example/",
+      "Jira"
+     ]
+    ],
+    "expected": {
+     "folders": [
+      [
+       [
+        "Work"
+       ],
+       null
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       null
+      ]
+     ],
+     "bookmarks": [
+      [
+       [],
+       "https://top.com/",
+       "Top",
+       null
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "https://kotlinlang.org/",
+       "Kotlin",
+       null
+      ],
+      [
+       [
+        "Work"
+       ],
+       "https://jira.example/",
+       "Jira",
+       null
+      ]
+     ]
+    }
+   },
+   {
+    "name": "removed bookmark and renamed title",
+    "current": {
+     "folders": [
+      {
+       "id": "2",
+       "name": "Work",
+       "parentId": null
+      },
+      {
+       "id": "3",
+       "name": "Dev",
+       "parentId": "2"
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "1",
+       "url": "https://top.com/",
+       "title": "Top",
+       "folderId": null,
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://kotlinlang.org/",
+       "title": "Kotlin",
+       "folderId": "3",
+       "createdAt": 1
+      },
+      {
+       "id": "5",
+       "url": "https://jira.example/",
+       "title": "Jira",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "values": [
+     [
+      "f\u001eWork",
+      ""
+     ],
+     [
+      "f\u001eWork\u001fDev",
+      ""
+     ],
+     [
+      "b\u001e\u001f\u001fhttps://top.com/",
+      "Top"
+     ],
+     [
+      "b\u001eWork\u001fDev\u001f\u001fhttps://kotlinlang.org/",
+      "Kotlin docs"
+     ]
+    ],
+    "expected": {
+     "folders": [
+      [
+       [
+        "Work"
+       ],
+       "2"
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "3"
+      ]
+     ],
+     "bookmarks": [
+      [
+       [],
+       "https://top.com/",
+       "Top",
+       "1"
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "https://kotlinlang.org/",
+       "Kotlin docs",
+       "4"
+      ]
+     ]
+    }
+   },
+   {
+    "name": "a folder a bookmark lives in is created although not listed",
+    "current": {
+     "folders": [],
+     "bookmarks": []
+    },
+    "values": [
+     [
+      "b\u001eWork\u001fDev\u001f\u001fhttps://kotlinlang.org/",
+      "Kotlin"
+     ]
+    ],
+    "expected": {
+     "folders": [
+      [
+       [
+        "Work"
+       ],
+       null
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       null
+      ]
+     ],
+     "bookmarks": [
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "https://kotlinlang.org/",
+       "Kotlin",
+       null
+      ]
+     ]
+    }
+   },
+   {
+    "name": "existing first in their order, new ones appended",
+    "current": {
+     "folders": [
+      {
+       "id": "2",
+       "name": "Work",
+       "parentId": null
+      },
+      {
+       "id": "3",
+       "name": "Dev",
+       "parentId": "2"
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "1",
+       "url": "https://top.com/",
+       "title": "Top",
+       "folderId": null,
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://kotlinlang.org/",
+       "title": "Kotlin",
+       "folderId": "3",
+       "createdAt": 1
+      },
+      {
+       "id": "5",
+       "url": "https://jira.example/",
+       "title": "Jira",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "values": [
+     [
+      "f\u001eNew",
+      ""
+     ],
+     [
+      "f\u001eWork\u001fDev",
+      ""
+     ],
+     [
+      "f\u001eWork",
+      ""
+     ],
+     [
+      "b\u001eWork\u001f\u001fhttps://jira.example/",
+      "Jira"
+     ],
+     [
+      "b\u001eNew\u001f\u001fhttps://new.example/",
+      "N"
+     ],
+     [
+      "b\u001e\u001f\u001fhttps://top.com/",
+      "Top"
+     ],
+     [
+      "b\u001eWork\u001fDev\u001f\u001fhttps://kotlinlang.org/",
+      "Kotlin"
+     ]
+    ],
+    "expected": {
+     "folders": [
+      [
+       [
+        "Work"
+       ],
+       "2"
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "3"
+      ],
+      [
+       [
+        "New"
+       ],
+       null
+      ]
+     ],
+     "bookmarks": [
+      [
+       [],
+       "https://top.com/",
+       "Top",
+       "1"
+      ],
+      [
+       [
+        "Work",
+        "Dev"
+       ],
+       "https://kotlinlang.org/",
+       "Kotlin",
+       "4"
+      ],
+      [
+       [
+        "Work"
+       ],
+       "https://jira.example/",
+       "Jira",
+       "5"
+      ],
+      [
+       [
+        "New"
+       ],
+       "https://new.example/",
+       "N",
+       null
+      ]
+     ]
+    }
+   },
+   {
+    "name": "a removed folder takes its bookmarks",
+    "current": {
+     "folders": [
+      {
+       "id": "2",
+       "name": "Work",
+       "parentId": null
+      },
+      {
+       "id": "3",
+       "name": "Dev",
+       "parentId": "2"
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "1",
+       "url": "https://top.com/",
+       "title": "Top",
+       "folderId": null,
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://kotlinlang.org/",
+       "title": "Kotlin",
+       "folderId": "3",
+       "createdAt": 1
+      },
+      {
+       "id": "5",
+       "url": "https://jira.example/",
+       "title": "Jira",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "values": [
+     [
+      "b\u001e\u001f\u001fhttps://top.com/",
+      "Top"
+     ]
+    ],
+    "expected": {
+     "folders": [],
+     "bookmarks": [
+      [
+       [],
+       "https://top.com/",
+       "Top",
+       "1"
+      ]
+     ]
+    }
+   },
+   {
+    "name": "sibling folders of one name become one (the later id)",
+    "current": {
+     "folders": [
+      {
+       "id": "1",
+       "name": "A",
+       "parentId": null
+      },
+      {
+       "id": "2",
+       "name": "A",
+       "parentId": null
+      }
+     ],
+     "bookmarks": [
+      {
+       "id": "3",
+       "url": "https://one.example/",
+       "title": "One",
+       "folderId": "1",
+       "createdAt": 1
+      },
+      {
+       "id": "4",
+       "url": "https://two.example/",
+       "title": "Two",
+       "folderId": "2",
+       "createdAt": 1
+      }
+     ]
+    },
+    "values": [
+     [
+      "f\u001eA",
+      ""
+     ],
+     [
+      "b\u001eA\u001f\u001fhttps://one.example/",
+      "One"
+     ],
+     [
+      "b\u001eA\u001f\u001fhttps://two.example/",
+      "Two"
+     ]
+    ],
+    "expected": {
+     "folders": [
+      [
+       [
+        "A"
+       ],
+       "2"
+      ]
+     ],
+     "bookmarks": [
+      [
+       [
+        "A"
+       ],
+       "https://one.example/",
+       "One",
+       "3"
+      ],
+      [
+       [
+        "A"
+       ],
+       "https://two.example/",
+       "Two",
+       "4"
+      ]
+     ]
+    }
+   }
+  ]
+ }
+}

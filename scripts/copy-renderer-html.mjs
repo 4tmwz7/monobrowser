@@ -21,6 +21,8 @@ await Promise.all([
   "prompt.html",
   "download-progress.html",
   "split-frame.html",
+  "suggest.html",
+  "tab-preview.html",
 ].map(async (fileName) => {
   const html = await readFile(path.join(root, "src", "renderer", fileName), "utf8");
   await writeFile(path.join(destinationDir, fileName), html.replaceAll("/*@mb-interaction-vars*/", INTERACTION_VARS_MB_CSS));

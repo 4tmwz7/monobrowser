@@ -3,6 +3,7 @@ import { createSwipeNavigationDetector } from "../main/swipe-navigation.js";
 import { TITLEBAR_HEIGHT, shellViewport, windowControlsReserve } from "../main/titlebar.js";
 import { nearestTabDrop, planTabMove, rectContainsPoint, trustedDragEndPoint } from "../main/tab-drop.js";
 import { EMPTY_TOOLBAR_INFO, normalizeToolbarInfo, pinnedActionsCss, type ExtensionToolbarInfo } from "../main/extension-toolbar.js";
+import { installTabHover } from "./tab-hover.js";
 type TabState = {
   id: number;
   title: string;
@@ -52,7 +53,13 @@ type LayoutSettings = {
   compactMode: boolean;
   hideWindowControls: boolean;
 };
+type AddressSuggestion = { kind: string; title: string; url?: string };
 type BrowserApi = {
+  feature: {
+    invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
+    send: (channel: string, ...args: unknown[]) => void;
+    on: (channel: string, callback: (data: unknown) => void) => () => void;
+  };
   createTab: (initialUrl?: string) => Promise<number>;
   closeTab: (tabId: number) => Promise<boolean>;
   switchTab: (tabId: number) => Promise<boolean>;
@@ -649,6 +656,11 @@ const INTERNAL_ICON_PATHS: Record<string, string> = {
   "new-tab": "M4 2.5h5.5L12 5v8.5H4ZM9.5 2.5V5H12",
   // Puzzle piece.
   extensions: "M6 2.5h4v2.5a1.5 1.5 0 1 1 0 3V11H6.8a1.5 1.5 0 1 0-3 0H2.5V6.5H5a1.5 1.5 0 1 0 1-4ZM2.5 11v2.5H11V11",
+  bookmarks: "M4 2.5h8v11l-4-3-4 3Z",
+  "reading-list": "M2.5 3.5h5.5v9H2.5ZM8 3.5h5.5v9H8M4 6h2.5M4 8.5h2.5M9.5 6H12M9.5 8.5H12",
+  notes: "M3 2.5h10v11H3ZM5.5 5.5h5M5.5 8h5M5.5 10.5h3",
+  archive: "M2.5 3h11v3h-11ZM3.5 6v7h9V6M6.5 8.5h3",
+  reader: "M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6",
   about: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM8 7.2v3.6M8 4.9v.1",
 };
 const createInternalTabIcon = (kind: string): SVGElement | null => {
@@ -1203,6 +1215,97 @@ const scheduleRender = (): void => {
   });
 };
 
+// Address suggestions: the rows are drawn by an overlay view (suggest.html), the keyboard is handled here.
+let suggestItems: AddressSuggestion[] = [];
+let suggestSelected = -1;
+let suggestTyped = "";
+let suggestSeq = 0;
+let suggestTimer: number | undefined;
+let suggestBlurTimer: number | undefined;
+
+const closeSuggestions = (): void => {
+  window.clearTimeout(suggestTimer);
+  window.clearTimeout(suggestBlurTimer);
+  // Replies still on the way are stale from now on.
+  suggestSeq += 1;
+  suggestItems = [];
+  suggestSelected = -1;
+  addressInput.setAttribute("aria-expanded", "false");
+  window.browserApi.feature.send("suggest:hide");
+};
+
+const querySuggestions = (): void => {
+  window.clearTimeout(suggestTimer);
+  const text = addressInput.value;
+  if (!text.trim()) {
+    closeSuggestions();
+    return;
+  }
+  const seq = ++suggestSeq;
+  // The rows on screen belong to the previous text: Enter and the arrows must not use them.
+  suggestItems = [];
+  suggestSelected = -1;
+  suggestTimer = window.setTimeout(async () => {
+    const rect = addressForm.getBoundingClientRect();
+    const reply = await window.browserApi.feature
+      .invoke("suggest:query", text, { x: rect.left, y: rect.bottom, width: rect.width })
+      .catch(() => null) as { items: AddressSuggestion[] } | null;
+    if (seq !== suggestSeq || !reply) return;
+    suggestItems = reply.items;
+    suggestTyped = text;
+    addressInput.setAttribute("aria-expanded", String(suggestItems.length > 0));
+  }, 40);
+};
+
+const moveSuggestion = (step: number): void => {
+  const count = suggestItems.length + 1;
+  // -1 (the typed text) is part of the cycle.
+  suggestSelected = ((suggestSelected + 1 + step + count) % count) - 1;
+  const item = suggestItems[suggestSelected];
+  addressInput.value = !item || suggestSelected === 0 ? suggestTyped : item.url && item.kind !== "shortcut" ? displayUrl(item.url) : suggestTyped;
+  addressDirty = true;
+  window.browserApi.feature.send("suggest:select", suggestSelected);
+};
+
+const pickSuggestion = async (index: number, background: boolean): Promise<void> => {
+  // Hiding first would drop the rows in the main process; the pick hides them itself.
+  const picked = window.browserApi.feature.invoke("suggest:pick", index, background);
+  addressDirty = false;
+  addressInput.blur();
+  await picked;
+};
+
+/** Keys that act on the open list; true = handled. */
+const handleSuggestionKey = (event: KeyboardEvent): boolean => {
+  if (event.isComposing) return false;
+  if (event.key === "Enter") {
+    if (suggestItems.length && (suggestSelected >= 0 || event.altKey)) {
+      event.preventDefault();
+      void pickSuggestion(Math.max(0, suggestSelected), event.altKey);
+      return true;
+    }
+    closeSuggestions();
+    return false;
+  }
+  if (!suggestItems.length) {
+    // Also cancels a query that is still waiting.
+    if (event.key === "Escape") closeSuggestions();
+    return false;
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    moveSuggestion(event.key === "ArrowDown" ? 1 : -1);
+    return true;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    addressInput.value = suggestTyped;
+    closeSuggestions();
+    return true;
+  }
+  return false;
+};
+
 const navigateFromAddress = async (): Promise<void> => {
   const input = addressInput.value.trim();
   if (!input) {
@@ -1257,6 +1360,7 @@ const handleKeyboardShortcut = async (event: KeyboardEvent): Promise<void> => {
 const wireEvents = (): void => {
   addressForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    closeSuggestions();
     await navigateFromAddress();
   });
 
@@ -1400,7 +1504,11 @@ const wireEvents = (): void => {
       addressInput.select();
     }
   });
-  addressInput.addEventListener("input", () => { addressDirty = true; });
+  addressInput.setAttribute("role", "combobox");
+  addressInput.setAttribute("aria-autocomplete", "list");
+  addressInput.setAttribute("aria-expanded", "false");
+  addressInput.addEventListener("input", () => { addressDirty = true; querySuggestions(); });
+  addressInput.addEventListener("focus", () => window.clearTimeout(suggestBlurTimer));
   // Compact mode: a focused address field keeps the revealed chrome open.
   if (isChromeOverlay) {
     // The main process hides the revealed chrome shortly after the pointer leaves it.
@@ -1425,9 +1533,14 @@ const wireEvents = (): void => {
   addressInput.addEventListener("blur", () => {
     addressDirty = false;
     addressInput.setSelectionRange(0, 0);
+    window.clearTimeout(suggestTimer);
+    suggestSeq += 1;
+    // Delayed: a click on a row may take the focus before its pick arrives.
+    suggestBlurTimer = window.setTimeout(closeSuggestions, 150);
     scheduleRender();
   });
   addressInput.addEventListener("keydown", (event) => {
+    if (handleSuggestionKey(event)) return;
     if (event.key === "Escape") {
       addressDirty = false;
       addressInput.value = displayUrl(getActiveTab()?.url ?? "");
@@ -1599,6 +1712,7 @@ const wireEvents = (): void => {
     state.activeTabId = payload.activeTabId;
     if (payload.workspaces) state.workspaces = payload.workspaces;
     if (payload.currentWorkspaceId) state.currentWorkspaceId = payload.currentWorkspaceId;
+    if (previousActive !== payload.activeTabId) closeSuggestions();
     if (previousActive !== null && payload.activeTabId === null && payload.tabs.length === 0) {
       addressDirty = false;
       addressInput.value = "";
@@ -1661,6 +1775,7 @@ let shellInit: Promise<ShellInit | null> = Promise.resolve(null);
 const bootstrap = async (): Promise<void> => {
   shellInit = window.browserApi.getShellInit().then((init) => init as ShellInit).catch(() => null);
   wireEvents();
+  installTabHover(document.body, (el) => (el.matches(".tab-btn[data-tab-id]:not(.tab-ghost)") ? Number((el as HTMLElement).dataset.tabId) : null));
 
   const init = await shellInit;
   const [tabsState, language, layoutSettings] = init

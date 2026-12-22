@@ -42,7 +42,17 @@
         letter-spacing: .12em;
         text-transform: uppercase;
       }
-      #notes-toggle {
+      .bar {
+        flex: 0 0 auto;
+        display: flex;
+        gap: 6px;
+        padding: 6px 10px;
+        border-bottom: 2px solid var(--black);
+      }
+      #notes-select { flex: 1 1 auto; min-width: 0; border: 2px solid var(--black); border-radius: 0; background: var(--white); color: var(--black); font: inherit; font-size: 12px; padding: 3px 6px; }
+      #notes-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      [hidden] { display: none !important; }
+      #notes-toggle, .bar button, #notes-status button {
         border: 2px solid var(--black);
         background: transparent;
         color: var(--black);
@@ -55,10 +65,10 @@
         text-transform: uppercase;
         cursor: pointer;
       }
-      #notes-toggle:hover { background: var(--ctl-hover-bg); }
-      #notes-toggle:active { background: var(--ctl-press-bg); }
+      #notes-toggle:hover, .bar button:hover { background: var(--ctl-hover-bg); }
+      #notes-toggle:active, .bar button:active { background: var(--ctl-press-bg); }
       #notes-toggle.active, #notes-toggle.active:hover { background: var(--ctl-sel-bg); border-color: var(--black); box-shadow: inset 0 0 0 1px var(--black); }
-      #notes-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      #notes-toggle:focus-visible, .bar button:focus-visible, #notes-status button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       #notes-editor {
         flex: 1 1 auto;
         min-height: 0;
@@ -94,7 +104,14 @@
       #notes-preview a { color: var(--black); text-decoration: underline; }
       #notes-preview blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--black); color: var(--grey); }
       #notes-preview hr { border: 0; border-top: 2px solid var(--black); margin: 10px 0; }
+      #notes-preview pre { border: 2px solid var(--black); padding: 6px; overflow: auto; }
+      #notes-preview h4, #notes-preview h5, #notes-preview h6 { margin: 8px 0 4px; font-size: 12px; }
+      #notes-preview .md-tag { font-weight: 700; }
       #notes-status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
         flex: 0 0 auto;
         padding: 6px 10px;
         border-top: 2px solid var(--black);
@@ -110,9 +127,13 @@
         <span class="title" id="notes-title">Notatki</span>
         <button id="notes-toggle" type="button" title="Przełącz podgląd">Podgląd</button>
       </header>
+      <div class="bar">
+        <select id="notes-select" aria-label="Notatki"></select>
+        <button id="notes-new" type="button">Nowa</button>
+      </div>
       <textarea id="notes-editor" spellcheck="false"></textarea>
       <div id="notes-preview" hidden></div>
-      <div id="notes-status"></div>
+      <div id="notes-status"><span id="notes-state" role="status"></span><button id="notes-full" type="button">Pełna strona</button></div>
     </div>
     <script src="./notes.js"></script>
   </body>

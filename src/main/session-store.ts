@@ -10,6 +10,8 @@ export type SessionTab = {
   keepAwake: boolean;
   /** Przestrzeń karty (sesje sprzed przestrzeni: "main"). */
   workspaceId: string;
+  /** Ostatnie użycie karty (ms); od niego liczy archiwum kart. Brak w starszych sesjach. */
+  lastActiveAt?: number;
 };
 
 export type ClosedTab = {
@@ -79,6 +81,7 @@ const normalizeSessionTab = (value: unknown, knownWorkspaces: ReadonlySet<string
     muted: raw.muted === true,
     keepAwake: raw.keepAwake === true,
     workspaceId: typeof raw.workspaceId === "string" && knownWorkspaces.has(raw.workspaceId) ? raw.workspaceId : MAIN_WORKSPACE_ID,
+    ...(typeof raw.lastActiveAt === "number" && raw.lastActiveAt > 0 ? { lastActiveAt: raw.lastActiveAt } : {}),
   };
 };
 
@@ -152,6 +155,7 @@ export type SessionSourceTab = {
   isMuted: boolean;
   /** Brak = false. */
   keepAwake?: boolean;
+  lastActiveAt?: number;
   isPrivate: boolean;
   internal: boolean;
   /** Przestrzeń karty; brak = główna. */
@@ -190,6 +194,7 @@ export const buildSessionData = (
       muted: tab.isMuted,
       keepAwake: tab.keepAwake === true,
       workspaceId: tab.workspaceId && known.has(tab.workspaceId) ? tab.workspaceId : MAIN_WORKSPACE_ID,
+      ...(tab.lastActiveAt ? { lastActiveAt: tab.lastActiveAt } : {}),
     });
     if (tabs.length >= MAX_SESSION_TABS) break;
   }

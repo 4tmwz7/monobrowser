@@ -81,3 +81,13 @@ test("keepAwake (\"never sleep\") survives a save/restore round trip", () => {
   assert.deepEqual(restored.tabs.map((tab) => tab.keepAwake), [true, false]);
   assert.equal(normalizeSessionData({ tabs: [{ url: "https://c.test/", keepAwake: "yes" }] }).tabs[0].keepAwake, false);
 });
+
+test("the last use of a tab survives a restart (the tab archive counts from it)", () => {
+  const data = buildSessionData([
+    { id: 1, url: "https://a.test/", title: "A", isPinned: false, isMuted: false, lastActiveAt: 123, isPrivate: false, internal: false },
+    { id: 2, url: "https://b.test/", title: "B", isPinned: false, isMuted: false, isPrivate: false, internal: false },
+  ], 1, []);
+  const restored = normalizeSessionData(JSON.parse(JSON.stringify(data)));
+  assert.deepEqual(restored.tabs.map((tab) => tab.lastActiveAt), [123, undefined]);
+  assert.equal(normalizeSessionData({ tabs: [{ url: "https://c.test/", lastActiveAt: "soon" }] }).tabs[0].lastActiveAt, undefined);
+});
