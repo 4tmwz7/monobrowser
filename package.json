@@ -91,7 +91,7 @@
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "rimraf": "^6.1.4",
